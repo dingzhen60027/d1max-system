@@ -88,3 +88,6 @@ hosts.yml
 **/*.local.json
 **/.ssh/
 **/.config/
+
+# Private NUC installer includes SDK binaries and site maps.
+d1max-nuc*.run

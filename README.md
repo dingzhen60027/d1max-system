@@ -43,6 +43,10 @@ bash tools/build-source.sh --scope nav --output /absolute/path/to/new-build
 
 地图、录包、厂商 SDK 和本机封存运行包不包含在 Git 中，需要另行准备。
 
+## Intel NUC 部署
+
+在开发机执行 `python3 deploy/nuc/nuc.py pack --output ~/d1max-nuc.run`。将生成的文件复制到运行 Ubuntu 22.04 的 Intel NUC，在普通用户终端执行 `python3 ~/d1max-nuc.run`。地图、厂商 SDK 和实际选择的导航源码随私有安装包传输。参见 [NUC 安装与验证](deploy/nuc/README.md)。
+
 ## 项目结构
 
 ```text
