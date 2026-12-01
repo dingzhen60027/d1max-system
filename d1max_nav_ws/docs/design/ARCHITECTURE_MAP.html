@@ -1,0 +1,534 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>D1 Max Architecture Map</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@75..100,500..700&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+/* Layout: one engineering sheet. Prose holds a 68ch column; figures, tables and the title block widen to 1120px. */
+:root {
+  --paper: #F2F4F5;
+  --surface: #FFFFFF;
+  --ink: #16202A;
+  --muted: #55636F;
+  --rule: #D2D9DF;
+  --tint: #E7ECEF;
+  --accent: #B45309;      /* motion command path only */
+  --risk: #A3341F;
+  --risk-soft: #FBEEEA;
+  --font-display: "Archivo", "Helvetica Neue", Arial, sans-serif;
+  --font-body: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --paper: #0E1317; --surface: #151D24; --ink: #E1E7EC; --muted: #93A1AD; --rule: #283440;
+    --tint: #1C2630; --accent: #F0A23B; --risk: #F2907A; --risk-soft: #2B1915;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --paper: #0E1317; --surface: #151D24; --ink: #E1E7EC; --muted: #93A1AD; --rule: #283440;
+  --tint: #1C2630; --accent: #F0A23B; --risk: #F2907A; --risk-soft: #2B1915;
+  color-scheme: dark;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+@media (prefers-reduced-motion: no-preference) { html { scroll-behavior: smooth; } }
+body {
+  background: var(--paper);
+  color: var(--ink);
+  font: 400 1rem/1.6 var(--font-body);
+  -webkit-font-smoothing: antialiased;
+}
+.sheet {
+  max-width: 1120px;
+  margin: 0 auto;
+  padding-block: 44px 80px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  display: grid;
+  gap: 64px;
+}
+a { color: inherit; text-decoration-color: var(--muted); text-underline-offset: 3px; text-decoration-thickness: 1px; }
+a:hover { text-decoration-color: var(--ink); }
+a:focus-visible, .canvas:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; border-radius: 2px; }
+code {
+  font-family: var(--font-mono);
+  font-size: .86em;
+  background: var(--tint);
+  padding: .08em .36em;
+  border-radius: 3px;
+  overflow-wrap: anywhere;
+}
+
+/* Masthead */
+.masthead { display: grid; gap: 22px; }
+.eyebrow {
+  margin: 0;
+  font: 500 .75rem/1.3 var(--font-mono);
+  letter-spacing: .09em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+h1, h2 { font-family: var(--font-display); font-stretch: 87.5%; text-wrap: balance; margin: 0; }
+h1 { font-weight: 700; font-size: clamp(2.2rem, 1.5rem + 3vw, 3.4rem); line-height: 1.02; letter-spacing: -.012em; }
+.lede { margin: 0; max-width: 60ch; font-size: 1.125rem; line-height: 1.55; }
+
+.titleblock {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1px;
+  background: var(--ink);
+  border: 1.5px solid var(--ink);
+}
+@media (min-width: 880px) { .titleblock { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+.titleblock div { background: var(--surface); padding: 10px 14px 12px; min-width: 0; }
+.titleblock dt {
+  font: 500 .6875rem/1.3 var(--font-mono);
+  letter-spacing: .09em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.titleblock dd { margin: 4px 0 0; font-weight: 500; font-size: .9375rem; line-height: 1.35; font-variant-numeric: tabular-nums; }
+
+.toc { display: flex; flex-wrap: wrap; gap: 6px 20px; margin: 0; padding: 0; list-style: none; font-size: .875rem; }
+
+/* Sections */
+section { display: grid; gap: 20px; scroll-margin-top: 24px; min-width: 0; }
+h2 { font-weight: 650; font-size: 1.6rem; line-height: 1.15; }
+.prose { max-width: 68ch; display: grid; gap: 12px; }
+.prose p, .note { margin: 0; }
+.note { max-width: 72ch; color: var(--muted); font-size: .9375rem; }
+
+ol.steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; max-width: 74ch; counter-reset: step; }
+ol.steps li { counter-increment: step; display: grid; grid-template-columns: 2rem minmax(0, 1fr); }
+ol.steps li::before {
+  content: counter(step);
+  font: 500 .8125rem/1.6 var(--font-mono);
+  color: var(--muted);
+  padding-top: .12rem;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Tables */
+.table-wrap { overflow-x: auto; border-top: 1.5px solid var(--ink); }
+table { width: 100%; min-width: 660px; border-collapse: collapse; font-size: .9375rem; line-height: 1.5; }
+th {
+  text-align: left;
+  font: 500 .6875rem/1.3 var(--font-mono);
+  letter-spacing: .09em;
+  text-transform: uppercase;
+  color: var(--muted);
+  padding: 10px 14px 9px 0;
+  border-bottom: 1px solid var(--rule);
+}
+td { padding: 12px 14px 12px 0; border-bottom: 1px solid var(--rule); vertical-align: top; }
+td:first-child { font-weight: 500; }
+td.dim { color: var(--muted); }
+
+/* Diagrams */
+figure.diagram { margin: 0; display: grid; gap: 12px; min-width: 0; }
+.canvas { background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; padding: 14px; overflow-x: auto; }
+.canvas svg { display: block; width: 100%; min-width: 940px; height: auto; }
+figcaption { max-width: 74ch; color: var(--muted); font-size: .9375rem; }
+
+.dg { color: var(--ink); font-family: var(--font-body); }
+.dg .box { fill: var(--surface); stroke: var(--ink); stroke-width: 1.25; }
+.dg .box.hw { fill: var(--tint); }
+.dg .t { fill: var(--ink); font: 600 14px var(--font-body); }
+.dg .s { fill: var(--muted); font: 400 12px var(--font-body); }
+.dg .lbl { fill: var(--muted); font: 400 12px var(--font-body); }
+.dg .lbl.mo { fill: var(--accent); font-weight: 500; }
+.dg .ln { fill: none; stroke: var(--ink); stroke-width: 1.4; }
+.dg .mo-ln { fill: none; stroke: var(--accent); stroke-width: 2.4; }
+.dg .fb { fill: none; stroke: var(--muted); stroke-width: 1.4; stroke-dasharray: 5 4; }
+.dg .proc { fill: none; stroke: var(--muted); stroke-width: 1.2; stroke-dasharray: 2 4; }
+.dg .proc-lbl { fill: var(--muted); font: 500 11.5px var(--font-mono); }
+.dg .hd { fill: var(--ink); }
+.dg .hd-mo { fill: var(--accent); }
+.dg .hd-fb { fill: var(--muted); }
+
+/* Risk */
+.risk {
+  border: 1.5px solid var(--risk);
+  background: var(--risk-soft);
+  border-radius: 4px;
+  padding: 20px 22px 22px;
+  display: grid;
+  gap: 12px;
+  max-width: 84ch;
+}
+.risk .tag { margin: 0; font: 500 .6875rem/1.3 var(--font-mono); letter-spacing: .09em; text-transform: uppercase; color: var(--risk); }
+.risk p { margin: 0; }
+
+/* Reading list */
+.reading { margin: 0; display: grid; grid-template-columns: minmax(0, 13rem) minmax(0, 1fr); border-top: 1.5px solid var(--ink); }
+.reading dt, .reading dd { margin: 0; padding: 11px 0; border-bottom: 1px solid var(--rule); min-width: 0; }
+.reading dt { font-weight: 500; padding-right: 18px; }
+.reading dd { display: grid; gap: 4px; font-size: .9375rem; }
+@media (max-width: 640px) {
+  .reading { grid-template-columns: minmax(0, 1fr); }
+  .reading dt { border-bottom: 0; padding-bottom: 2px; }
+  .reading dd { padding-top: 2px; }
+}
+
+footer { border-top: 1px solid var(--rule); padding-top: 16px; color: var(--muted); font-size: .875rem; max-width: 84ch; }
+footer p { margin: 0; }
+</style>
+
+<style>body{margin:0}[hidden]{display:none!important}img{max-width:100%}</style>
+</head>
+<body>
+<main class="sheet">
+  <header class="masthead">
+    <p class="eyebrow">Engineering map · checked against source on 2026-11-23</p>
+    <h1>D1 Max Architecture Map</h1>
+    <p class="lede">How a goal clicked in RViz becomes a <code>Move()</code> call on the robot: which processes run, what each hop carries, which checks can stop motion, and where the written docs no longer match the code.</p>
+    <dl class="titleblock">
+      <div><dt>Stack</dt><dd>ROS 2 Humble · Zenoh</dd></div>
+      <div><dt>ROS domain</dt><dd>24</dd></div>
+      <div><dt>Task owner</dt><dd>BehaviorTree.CPP v3</dd></div>
+      <div><dt>Deployed release</dt><dd><code>5b63125b</code></dd></div>
+      <div><dt>Loop rates</dt><dd>BT 10 Hz · control 20 Hz</dd></div>
+      <div><dt>Software speed caps</dt><dd>0.30 m/s · 0.50 rad/s</dd></div>
+      <div><dt>Physical acceptance</dt><dd>false in every record</dd></div>
+      <div><dt>Checked</dt><dd>2026-11-23</dd></div>
+    </dl>
+    <nav aria-label="Sections">
+      <ul class="toc">
+        <li><a href="#layout">Directories</a></li>
+        <li><a href="#runs">What runs</a></li>
+        <li><a href="#path">Goal to Move()</a></li>
+        <li><a href="#sensing">Sensing</a></li>
+        <li><a href="#gates">What stops motion</a></li>
+        <li><a href="#services">Services</a></li>
+        <li><a href="#build">Build and tests</a></li>
+        <li><a href="#drift">Docs vs code</a></li>
+        <li><a href="#risk">Risk</a></li>
+        <li><a href="#reading">Start reading</a></li>
+      </ul>
+    </nav>
+  </header>
+
+  <section id="layout" aria-labelledby="layout-h">
+    <h2 id="layout-h">Three directories</h2>
+    <div class="prose"><p>The project root holds three directories. Only <code>nav_ws/</code> is under version control.</p></div>
+    <div class="table-wrap">
+      <table>
+        <colgroup><col style="width:16%"><col style="width:26%"><col></colgroup>
+        <thead><tr><th scope="col">Directory</th><th scope="col">Git</th><th scope="col">Contents</th></tr></thead>
+        <tbody>
+          <tr><td><code>nav_ws/</code></td><td>Yes. Branch <code>chore/project-layout-20260928</code>, last commit 2026-10-18.</td><td>ROS 2 workspace for localization, the BT, PCT, SCAN and the tracker. Also holds maps (3.2 GB), bags (109 GB), experiments (88 GB) and the release bundle.</td></tr>
+          <tr><td><code>platform/</code></td><td>No.</td><td>Web app, session manager, monitor and SDK writer, vendor SDK, CAD and manuals. <code>d1max_ros2/</code> alone is 50 GB.</td></tr>
+          <tr><td><code>sdk_remote/</code></td><td>No.</td><td>Qt5 manual remote in C++, linked against the vendor SDK.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="runs" aria-labelledby="runs-h">
+    <h2 id="runs-h">What actually runs</h2>
+    <ol class="steps">
+      <li><span><code>nav_ws/deploy/single_floor_release.json</code> pins the bundle <code>experiments/navigation_runtime</code> by its manifest hash <code>5b63125b…</code>.</span></li>
+      <li><span><code>tools/single_floor_entry.sh</code> checks that manifest: 10,091 hashed files, about 5,700 of them under <code>/opt/ros</code> and <code>/usr/lib</code>. It then re-runs itself from the bundle's frozen <code>source_snapshot/</code> copy.</span></li>
+      <li><span>It loads the bundle's own builds in order: interfaces, native (SCAN), tracker, bt, sdk, rviz, application.</span></li>
+      <li><span>The Web runs <code>prepare --seal</code>. This writes <code>session.json</code> and every node's parameters into a new session directory and hashes all inputs.</span></li>
+      <li><span>The Web starts <code>navigation_entry.sh run</code> as a transient systemd user unit. <code>run</code> re-checks the session, spawns the processes below and watches them. On stop it drains the BT task before it kills the children.</span></li>
+    </ol>
+    <p class="note">The first-party packages in <code>nav_ws/src</code> match the bundle's frozen copy byte for byte, so <code>src/</code> is the deployed code. Git HEAD is not; see the risk section.</p>
+    <div class="table-wrap">
+      <table>
+        <colgroup><col style="width:17%"><col style="width:33%"><col></colgroup>
+        <thead><tr><th scope="col">Process</th><th scope="col">Runs</th><th scope="col">Job</th></tr></thead>
+        <tbody>
+          <tr><td>localization</td><td><code>global_localization.launch.py</code></td><td>Six nodes. Publishes map-frame state and odom-frame local state.</td></tr>
+          <tr><td>navigator</td><td><code>navigator_node</code> (C++)</td><td>Owns the task. Ticks the BT at 10 Hz and issues the task lease.</td></tr>
+          <tr><td>lifecycle</td><td><code>nav2_lifecycle_manager</code></td><td>Activates the navigator.</td></tr>
+          <tr><td>adapters</td><td><code>bt_adapters</code> (Python)</td><td>Serves the ComputeRoute and FollowRoute actions.</td></tr>
+          <tr><td>global</td><td><code>live_global_planner</code> (Python)</td><td>Runs PCT A* and GPMP in a worker subprocess.</td></tr>
+          <tr><td>reference</td><td><code>continuous_reference_node</code> (Python)</td><td>Cuts the fixed route into rolling odom-frame windows.</td></tr>
+          <tr><td>perception</td><td><code>perception_ray_projector</code> (Python)</td><td>Projects per-sensor rays into odom and removes hits on the robot's own body.</td></tr>
+          <tr><td>scan</td><td><code>scan_planner_node</code> (C++)</td><td>Builds the GridMap, plans candidates, judges curves and binds commands.</td></tr>
+          <tr><td>tracker</td><td><code>local_follower</code> (C++)</td><td>Commits curves and tracks them at 20 Hz.</td></tr>
+          <tr><td>component_health</td><td><code>component_health_monitor</code> (Python)</td><td>Reports functional liveness to the BT and the supervisor.</td></tr>
+          <tr><td>route_display_cache</td><td><code>committed_route_view</code> (Python)</td><td class="dim">Display only. Its exit does not stop the session.</td></tr>
+          <tr><td>manual_remote</td><td>Qt remote, <code>--shared</code></td><td class="dim">Optional panel. Its exit does not stop the session.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">The SDK writer is not in this graph. It runs in the monitor service, and the session binds to that writer's existing SDK session. In isolated test mode the graph drops localization and adds <code>sdk_execution_mock</code> in place of the robot.</p>
+  </section>
+
+  <section id="path" aria-labelledby="path-h">
+    <h2 id="path-h">From goal to <code>Move()</code></h2>
+    <figure class="diagram">
+      <div class="canvas" tabindex="0" aria-label="Command path diagram, scrolls sideways on narrow screens">
+        <svg class="dg" viewBox="0 0 1120 525" role="img" aria-label="Command path. RViz sends a goal to the BT navigator, which gets a route from the global planner through the action adapters and hands it to the reference manager. The reference manager feeds windows to the SCAN planner, which feeds candidates to LocalFollower. LocalFollower's motion demand returns to SCAN's validator, which sends a bound command to the SDK writer, which calls Move on the robot. The BT also sends a task lease to the SDK writer and receives status from the follower and the writer.">
+          <defs>
+            <marker id="f1-ink" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="hd" d="M0,0 L10,5 L0,10 z"/></marker>
+            <marker id="f1-mo" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto-start-reverse"><path class="hd-mo" d="M0,0 L10,5 L0,10 z"/></marker>
+            <marker id="f1-fb" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="hd-fb" d="M0,0 L10,5 L0,10 z"/></marker>
+          </defs>
+
+          <rect class="proc" x="700" y="221" width="170" height="256" rx="6"/>
+          <text class="proc-lbl" x="785" y="211" text-anchor="middle">scan_planner_node · one process</text>
+
+          <path class="fb" d="M1015,239 V30 H345 V67" marker-end="url(#f1-fb)"/>
+          <text class="lbl" x="680" y="22" text-anchor="middle">LocalExecutionStatus</text>
+          <path class="fb" d="M345,409 V125" marker-end="url(#f1-fb)"/>
+          <text class="lbl" x="355" y="332">stop report</text>
+          <text class="lbl" x="355" y="348">SDK state</text>
+
+          <path class="ln" d="M170,96 H248" marker-end="url(#f1-ink)"/>
+          <text class="lbl" x="210" y="88" text-anchor="middle">bt/navigate</text>
+          <path class="ln" d="M400,96 H478" marker-end="url(#f1-ink)"/>
+          <text class="lbl" x="440" y="88" text-anchor="middle">Compute</text>
+          <text class="lbl" x="440" y="113" text-anchor="middle">Follow</text>
+          <path class="ln" d="M630,88 H708" marker-end="url(#f1-ink)"/>
+          <text class="lbl" x="670" y="80" text-anchor="middle">goal</text>
+          <path class="ln" d="M710,104 H632" marker-end="url(#f1-ink)"/>
+          <text class="lbl" x="670" y="120" text-anchor="middle">route</text>
+          <path class="ln" d="M555,123 V237" marker-end="url(#f1-ink)"/>
+          <text class="lbl" x="565" y="174">committed_route</text>
+          <text class="lbl" x="565" y="190">map frame</text>
+          <path class="ln" d="M630,266 H708" marker-end="url(#f1-ink)"/>
+          <text class="lbl" x="665" y="258" text-anchor="middle">window</text>
+          <text class="lbl" x="665" y="282" text-anchor="middle">odom</text>
+          <path class="ln" d="M860,266 H938" marker-end="url(#f1-ink)"/>
+          <text class="lbl" x="905" y="258" text-anchor="middle">candidate</text>
+          <text class="lbl" x="905" y="282" text-anchor="middle">+ verdict</text>
+          <path class="ln" d="M305,123 V407" marker-end="url(#f1-ink)"/>
+          <text class="lbl" x="295" y="258" text-anchor="end">task lease</text>
+          <text class="lbl" x="295" y="274" text-anchor="end">10 Hz · 350 ms</text>
+
+          <path class="mo-ln" d="M1015,293 V436 H862" marker-end="url(#f1-mo)"/>
+          <text class="lbl mo" x="940" y="428" text-anchor="middle">MotionDemand</text>
+          <text class="lbl" x="940" y="452" text-anchor="middle">20 Hz</text>
+          <path class="mo-ln" d="M710,436 H402" marker-end="url(#f1-mo)"/>
+          <text class="lbl mo" x="555" y="428" text-anchor="middle">LocalMotionCommand</text>
+          <text class="lbl" x="555" y="452" text-anchor="middle">bound to verdict</text>
+          <path class="mo-ln" d="M250,436 H172" marker-end="url(#f1-mo)"/>
+          <text class="lbl mo" x="211" y="428" text-anchor="middle">Move()</text>
+          <text class="lbl" x="211" y="452" text-anchor="middle">every 50 ms</text>
+
+          <rect class="box" x="20" y="69" width="150" height="54" rx="3"/>
+          <text class="t" x="95" y="92" text-anchor="middle">RViz</text>
+          <text class="s" x="95" y="109" text-anchor="middle">LiveGoal3D tool</text>
+          <rect class="box" x="250" y="69" width="150" height="54" rx="3"/>
+          <text class="t" x="325" y="92" text-anchor="middle">BT navigator</text>
+          <text class="s" x="325" y="109" text-anchor="middle">C++ · 10 Hz tick</text>
+          <rect class="box" x="480" y="69" width="150" height="54" rx="3"/>
+          <text class="t" x="555" y="92" text-anchor="middle">Action adapters</text>
+          <text class="s" x="555" y="109" text-anchor="middle">bt_adapters.py</text>
+          <rect class="box" x="710" y="69" width="150" height="54" rx="3"/>
+          <text class="t" x="785" y="92" text-anchor="middle">Global planner</text>
+          <text class="s" x="785" y="109" text-anchor="middle">PCT · map frame</text>
+          <rect class="box" x="480" y="239" width="150" height="54" rx="3"/>
+          <text class="t" x="555" y="262" text-anchor="middle">Reference manager</text>
+          <text class="s" x="555" y="279" text-anchor="middle">rolling 4–5.72 m windows</text>
+          <rect class="box" x="710" y="239" width="150" height="54" rx="3"/>
+          <text class="t" x="785" y="262" text-anchor="middle">SCAN planner</text>
+          <text class="s" x="785" y="279" text-anchor="middle">B-spline candidates</text>
+          <rect class="box" x="940" y="239" width="150" height="54" rx="3"/>
+          <text class="t" x="1015" y="262" text-anchor="middle">LocalFollower</text>
+          <text class="s" x="1015" y="279" text-anchor="middle">20 Hz tracking</text>
+          <rect class="box hw" x="20" y="409" width="150" height="54" rx="3"/>
+          <text class="t" x="95" y="432" text-anchor="middle">Robot</text>
+          <text class="s" x="95" y="449" text-anchor="middle">vendor SDK :8081</text>
+          <rect class="box" x="250" y="409" width="150" height="54" rx="3"/>
+          <text class="t" x="325" y="432" text-anchor="middle">SDK writer</text>
+          <text class="s" x="325" y="449" text-anchor="middle">sdk_monitor_bridge</text>
+          <rect class="box" x="710" y="409" width="150" height="54" rx="3"/>
+          <text class="t" x="785" y="432" text-anchor="middle">SCAN validator</text>
+          <text class="s" x="785" y="449" text-anchor="middle">execution_validator</text>
+
+          <path class="mo-ln" d="M20,505 H58" marker-end="url(#f1-mo)"/>
+          <text class="lbl" x="68" y="509">motion command</text>
+          <path class="ln" d="M220,505 H258" marker-end="url(#f1-ink)"/>
+          <text class="lbl" x="268" y="509">request or data</text>
+          <path class="fb" d="M420,505 H458" marker-end="url(#f1-fb)"/>
+          <text class="lbl" x="468" y="509">feedback to the task owner</text>
+          <rect class="proc" x="680" y="497" width="36" height="16" rx="3"/>
+          <text class="lbl" x="726" y="509">one process</text>
+        </svg>
+      </div>
+      <figcaption>The route is computed once, in the map frame. Everything below it runs in odom. A command reaches the robot only after SCAN checks the follower's demand against its current verdict on the committed curve, and only while the BT's task lease is live.</figcaption>
+    </figure>
+    <ol class="steps">
+      <li><span>RViz sends <code>bt/navigate</code> with the goal, an optional yaw and <code>request_execution</code>.</span></li>
+      <li><span>The BT computes the route once through the adapters and the PCT worker, in the map frame. The route stays fixed for the whole task.</span></li>
+      <li><span>FollowRoute hands the route to the reference manager. It cuts windows in the odom frame (5.72 m over floors, tapering to SCAN's 4 m horizon before stairs) and renews them after 25 cm of measured progress, at most every 0.5 s. The follower receives the same windows.</span></li>
+      <li><span>SCAN plans B-spline candidates on a 5 cm, 12 × 12 × 3 m sliding GridMap and checks each whole curve.</span></li>
+      <li><span>LocalFollower commits a checked candidate in a two-step exchange with SCAN, then tracks it at 20 Hz and emits a <code>MotionDemand</code>.</span></li>
+      <li><span>SCAN's execution validator checks the demand against its current verdict on that curve and emits a <code>LocalMotionCommand</code>.</span></li>
+      <li><span>The SDK writer maps the velocity to SDK input fractions and calls <code>Move()</code> every 50 ms, as long as the BT's task lease allows it.</span></li>
+    </ol>
+  </section>
+
+  <section id="sensing" aria-labelledby="sensing-h">
+    <h2 id="sensing-h">Sensing feeds</h2>
+    <div class="prose"><p>Raw sensor data never passes through the BT. The lidar adapter splits it two ways: a merged cloud for localization, and per-sensor rays for SCAN's map. The adapter aligns the robot's clock with one estimated offset (<code>estimate_shared_epoch</code>). There is no hardware time sync.</p></div>
+    <figure class="diagram">
+      <div class="canvas" tabindex="0" aria-label="Sensing diagram, scrolls sideways on narrow screens">
+        <svg class="dg" viewBox="0 0 1120 300" role="img" aria-label="Sensing feeds. The robot's lidars and IMU reach the lidar adapter over Zenoh. The adapter feeds Faster-LIO, then ICP and the localizer, then the EKF and output node, which publishes state to the BT navigator, reference manager, SCAN, the ray projector, the follower and the SDK writer. The adapter also sends per-sensor rays to the ray projector, which feeds SCAN's GridMap.">
+          <defs>
+            <marker id="f2-ink" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="hd" d="M0,0 L10,5 L0,10 z"/></marker>
+          </defs>
+
+          <path class="ln" d="M170,80 H248" marker-end="url(#f2-ink)"/>
+          <text class="lbl" x="210" y="72" text-anchor="middle">over Zenoh</text>
+          <text class="lbl" x="210" y="97" text-anchor="middle">lidars, IMU</text>
+          <path class="ln" d="M400,80 H478" marker-end="url(#f2-ink)"/>
+          <text class="lbl" x="440" y="72" text-anchor="middle">merged cloud</text>
+          <text class="lbl" x="440" y="97" text-anchor="middle">+ IMU</text>
+          <path class="ln" d="M630,80 H708" marker-end="url(#f2-ink)"/>
+          <text class="lbl" x="670" y="72" text-anchor="middle">odometry</text>
+          <text class="lbl" x="670" y="97" text-anchor="middle">deskewed</text>
+          <path class="ln" d="M860,80 H938" marker-end="url(#f2-ink)"/>
+          <text class="lbl" x="900" y="72" text-anchor="middle">map pose</text>
+          <path class="ln" d="M325,107 V230 H478" marker-end="url(#f2-ink)"/>
+          <text class="lbl" x="402" y="222" text-anchor="middle">per-sensor rays</text>
+          <path class="ln" d="M630,230 H708" marker-end="url(#f2-ink)"/>
+          <text class="lbl" x="670" y="222" text-anchor="middle">rays_odom</text>
+          <path class="ln" d="M1015,107 V179" marker-end="url(#f2-ink)"/>
+          <text class="lbl" x="1005" y="138" text-anchor="end">state (map)</text>
+          <text class="lbl" x="1005" y="154" text-anchor="end">local_state (odom)</text>
+
+          <rect class="box hw" x="20" y="53" width="150" height="54" rx="3"/>
+          <text class="t" x="95" y="76" text-anchor="middle">Robot NX</text>
+          <text class="s" x="95" y="93" text-anchor="middle">2 lidars + IMU</text>
+          <rect class="box" x="250" y="53" width="150" height="54" rx="3"/>
+          <text class="t" x="325" y="76" text-anchor="middle">Lidar adapter</text>
+          <text class="s" x="325" y="93" text-anchor="middle">dual_lidar_adapter</text>
+          <rect class="box" x="480" y="53" width="150" height="54" rx="3"/>
+          <text class="t" x="555" y="76" text-anchor="middle">Faster-LIO</text>
+          <text class="s" x="555" y="93" text-anchor="middle">odometry, deskew</text>
+          <rect class="box" x="710" y="53" width="150" height="54" rx="3"/>
+          <text class="t" x="785" y="76" text-anchor="middle">ICP + localizer</text>
+          <text class="s" x="785" y="93" text-anchor="middle">epoch · seed</text>
+          <rect class="box" x="940" y="53" width="150" height="54" rx="3"/>
+          <text class="t" x="1015" y="76" text-anchor="middle">EKF + output</text>
+          <text class="s" x="1015" y="93" text-anchor="middle">map + odom state</text>
+          <rect class="box" x="480" y="203" width="150" height="54" rx="3"/>
+          <text class="t" x="555" y="226" text-anchor="middle">Ray projector</text>
+          <text class="s" x="555" y="243" text-anchor="middle">self-filter, odom</text>
+          <rect class="box" x="710" y="203" width="150" height="54" rx="3"/>
+          <text class="t" x="785" y="226" text-anchor="middle">SCAN GridMap</text>
+          <text class="s" x="785" y="243" text-anchor="middle">5 cm · 12×12×3 m</text>
+          <rect class="box" x="940" y="181" width="150" height="106" rx="3"/>
+          <text class="t" x="1015" y="202" text-anchor="middle">Consumers</text>
+          <text class="s" x="1015" y="222" text-anchor="middle">BT navigator</text>
+          <text class="s" x="1015" y="239" text-anchor="middle">Reference manager</text>
+          <text class="s" x="1015" y="256" text-anchor="middle">SCAN, projector</text>
+          <text class="s" x="1015" y="273" text-anchor="middle">Follower, SDK writer</text>
+        </svg>
+      </div>
+      <figcaption>The robot streams two lidars and an IMU over Zenoh. The adapter feeds localization with a merged cloud and feeds SCAN's map with per-sensor rays. Localization publishes map-frame state and odom-frame local state to every stage of the command path.</figcaption>
+    </figure>
+  </section>
+
+  <section id="gates" aria-labelledby="gates-h">
+    <h2 id="gates-h">What can stop motion</h2>
+    <div class="prose"><p>Each check below lives in one place. A failed check holds or stops output; it does not erase the committed route unless the task context itself changed.</p></div>
+    <div class="table-wrap">
+      <table>
+        <colgroup><col style="width:17%"><col style="width:25%"><col></colgroup>
+        <thead><tr><th scope="col">Check</th><th scope="col">Where</th><th scope="col">Condition</th></tr></thead>
+        <tbody>
+          <tr><td>Task context</td><td>BT <code>TaskContextValid</code></td><td>The task is alive, and the localization epoch, seed and map version are unchanged since the task bound them.</td></tr>
+          <tr><td>Input pause</td><td>BT <code>PauseOnUnavailable</code></td><td>Pauses without halting the running action. Once a route is committed, local waits never time out, because <code>keep_committed_route_on_local_failure</code> is true.</td></tr>
+          <tr><td>Execution grant</td><td>navigator → <code>execution/grant</code></td><td>Needs execute intent, a committed route, a follower holding a committed curve, fresh localization and the SDK writer's acceptance.</td></tr>
+          <tr><td>Task lease</td><td><code>TaskExecutionAuthority</code></td><td>Sent every BT tick and valid for 350 ms. Allowed only while the writer reports control owned, a confirmed motion mode, no mode change in progress and no latched fault.</td></tr>
+          <tr><td>Command binding</td><td>SCAN <code>execution_validator</code></td><td>A non-zero demand needs a matching lease identity, a newer sequence, the active curve, a current positive verdict, a body pose under 100 ms old, at most 0.30 m/s and 0.5 rad/s, and a position inside the part of the curve checked as clear.</td></tr>
+          <tr><td>Write</td><td><code>sdk_monitor_bridge</code></td><td>Calls <code>Move()</code> every 50 ms. The SDK's acknowledgement only confirms the write.</td></tr>
+          <tr><td>Arrival</td><td>navigator</td><td>FollowRoute success with a measured arrival time, plus an SDK stop report showing at least 1 s and 3 samples of standstill.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="services" aria-labelledby="services-h">
+    <h2 id="services-h">Services and network</h2>
+    <div class="prose"><p>Everything except the robot runs on the host as systemd user units. At the time of checking, only the session manager was running.</p></div>
+    <div class="table-wrap">
+      <table>
+        <colgroup><col style="width:30%"><col style="width:27%"><col></colgroup>
+        <thead><tr><th scope="col">Piece</th><th scope="col">Address</th><th scope="col">Role</th></tr></thead>
+        <tbody>
+          <tr><td><code>d1max-session-manager.service</code></td><td><code>127.0.0.1:8771</code></td><td>Starts and stops the Web and monitor units.</td></tr>
+          <tr><td><code>d1max-web-managed.service</code></td><td><code>127.0.0.1:8766</code></td><td>FastAPI app. Its navigation page prepares, starts and stops sessions.</td></tr>
+          <tr><td><code>d1max-monitor-managed.service</code></td><td><code>127.0.0.1:7448</code> → <code>192.168.168.100:7447</code></td><td>Local Zenoh router linked to the robot's router. Also runs the SDK writer and a WebSocket bridge for the Foxglove console on <code>:8769</code>.</td></tr>
+          <tr><td><code>d1max-single-floor-navigation.service</code></td><td>transient user unit</td><td>The navigation graph, started with <code>systemd-run</code>.</td></tr>
+          <tr><td>Vendor SDK</td><td><code>192.168.168.168:8081</code></td><td>Receives <code>Move</code>, <code>TakeControl</code> and <code>SetMode</code> from the writer.</td></tr>
+          <tr><td>Qt remote</td><td>local socket</td><td>In <code>--shared</code> mode it talks to the SDK backend over a local socket and opens no SDK connection. Standalone mode opens its own connection, and auto start picks shared mode when the writer holds the SDK lock.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="build" aria-labelledby="build-h">
+    <h2 id="build-h">Build, release and tests</h2>
+    <div class="table-wrap">
+      <table>
+        <colgroup><col style="width:17%"><col></colgroup>
+        <thead><tr><th scope="col">Area</th><th scope="col">Finding</th></tr></thead>
+        <tbody>
+          <tr><td>Build</td><td>Each release component is built with its own <code>colcon build --base-paths src/&lt;pkg&gt;</code> into <code>experiments/navigation_runtime/&lt;component&gt;/</code>. No checked-in script does this. <code>scripts/build/</code> covers only SLAM and the PCT planner.</td></tr>
+          <tr><td>Python tests</td><td>pytest. <code>conftest.py</code> makes <code>rclpy.init</code> fail, so unit tests cannot start a ROS graph. A sample of 119 policy tests passed in 1.4 s.</td></tr>
+          <tr><td>C++ tests</td><td>gtest binaries in the release build trees: 5 suites, 302 tests passed. These binaries are older than their sources. <code>test_local_follower</code> ran 46 tests, while its source now defines 125.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="drift" aria-labelledby="drift-h">
+    <h2 id="drift-h">Where the docs disagree with the code</h2>
+    <div class="table-wrap">
+      <table>
+        <colgroup><col style="width:38%"><col></colgroup>
+        <thead><tr><th scope="col">Docs or config say</th><th scope="col">Code does</th></tr></thead>
+        <tbody>
+          <tr><td>Execution covers floor segments only.</td><td>The runtime policy is <code>fixed_stair</code>, on a default two-floor map with a staircase. Stair handling is wired through the reference manager, SCAN and the global planner. None of it has physical acceptance.</td></tr>
+          <tr><td>The Web is bound to <code>planning_only</code>.</td><td>The live activation uses <code>launch_policy: navigation</code>, and the release's default purpose is <code>execution</code>.</td></tr>
+          <tr><td>Sessions use <code>navigate_committed_route.xml</code>.</td><td>Sessions load <code>navigate_with_global_relocalization.xml</code>, which adds <code>WaitForInitialLocalization</code>.</td></tr>
+          <tr><td>SCAN's YAML sets <code>max_vel: 0.45</code>.</td><td><code>prepare()</code> overwrites it with 0.30 m/s from the tracking profile.</td></tr>
+          <tr><td>Paths live under the new <code>d1max/</code> root.</td><td>The default map's <code>route.yaml</code> still points into the old <code>~/d1max_nav_ws</code> alias, which works only through the compatibility symlink.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="risk" class="risk" aria-labelledby="risk-h">
+    <p class="tag">Main risk</p>
+    <h2 id="risk-h">The deployed code is mostly outside version control</h2>
+    <p>Git HEAD is from 2026-10-18. Since then 229 files were modified and 168 added without a commit; the modified files alone add 28,521 lines. <code>platform/</code>, which holds the SDK writer, and <code>sdk_remote/</code> are in no repository. The release bundle's <code>source_snapshot/</code> is the only frozen copy of either.</p>
+    <p>Physical acceptance is false in every record. The speed mapping uses vendor nominal values and operator estimates, not measurements.</p>
+  </section>
+
+  <section id="reading" aria-labelledby="reading-h">
+    <h2 id="reading-h">Where to start reading</h2>
+    <dl class="reading">
+      <dt>Process graph</dt><dd><code>nav_ws/src/d1max_pct_scan/d1max_pct_scan/single_floor_session.py</code><span class="note">See <code>runtime_commands()</code> and <code>prepare()</code>.</span></dd>
+      <dt>Release check and launch</dt><dd><code>nav_ws/tools/single_floor_entry.sh</code></dd>
+      <dt>BT nodes</dt><dd><code>nav_ws/src/d1max_navigation_bt/src/engine.cpp</code></dd>
+      <dt>Task owner and lease</dt><dd><code>nav_ws/src/d1max_navigation_bt/src/navigator_node.cpp</code><code>nav_ws/src/d1max_navigation_bt/include/d1max_navigation_bt/task_execution_authority.hpp</code></dd>
+      <dt>Rolling windows</dt><dd><code>nav_ws/src/d1max_pct_scan/d1max_pct_scan/continuous_reference_node.py</code><code>nav_ws/src/d1max_pct_scan/d1max_pct_scan/rolling_reference_policy.py</code></dd>
+      <dt>Follower</dt><dd><code>nav_ws/src/d1max_trajectory_tracker/src/local_follower_node.cpp</code><code>nav_ws/src/d1max_trajectory_tracker/include/d1max_trajectory_tracker/local_follower.hpp</code></dd>
+      <dt>Command binding</dt><dd><code>nav_ws/src/scan_planner_vendor/plan_manage/include/plan_manage/execution_validator.hpp</code></dd>
+      <dt>SDK writer</dt><dd><code>platform/d1max_ros2/sdk_bridge_ws/src/d1max_sdk_bridge/src/sdk_monitor_bridge.cpp</code></dd>
+      <dt>Budgets and limits</dt><dd><code>nav_ws/src/d1max_pct_scan/config/navigation_runtime.yaml</code><code>nav_ws/src/d1max_pct_scan/config/runtime_motion_profile.json</code><code>nav_ws/src/d1max_pct_scan/config/motion_tracking.yaml</code></dd>
+    </dl>
+  </section>
+
+  <footer>
+    <p>Checked on 2026-11-23 against the <code>nav_ws</code> working tree, which matched release snapshot <code>5b63125b</code>. Re-check the hashes after any new release before relying on this page.</p>
+  </footer>
+</main>
+
+</body>
+</html>

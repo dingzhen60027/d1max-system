@@ -51,7 +51,7 @@ from .remote_application import RemoteApplication, create_remote_router
 
 APP_ROOT = Path(__file__).resolve().parents[1]
 PROJECT_ROOT = Path(os.environ.get("D1MAX_PROJECT_ROOT", APP_ROOT.parents[1])).resolve()
-NAV_ROOT = Path(os.environ.get("D1MAX_NAV_ROOT", "/home/dndx/d1max_nav_ws")).resolve()
+NAV_ROOT = Path(os.environ.get("D1MAX_NAV_ROOT", "/home/dndx/d1max/nav_ws")).resolve()
 MAPS_ROOT = Path(os.environ.get("D1MAX_MAPS_ROOT", NAV_ROOT / "maps")).resolve()
 DATA_ROOT = Path(os.environ.get("D1MAX_MAP_MANAGER_DATA", APP_ROOT / "data")).resolve()
 CACHE_ROOT = DATA_ROOT / "cloud_cache"

@@ -48,6 +48,8 @@ class LocalFollowerNode final:public rclcpp::Node {
     c.max_yaw_jerk=declare_parameter<double>("max_yaw_jerk",c.max_yaw_jerk);
     c.max_input_rate=declare_parameter<double>("max_input_rate",c.max_input_rate);
     c.max_input_acceleration=declare_parameter<double>("max_input_acceleration",c.max_input_acceleration);
+    c.response_lead_s=declare_parameter<double>("response_lead_s",c.response_lead_s);
+    c.collision_prefix_standoff_m=declare_parameter<double>("collision_prefix_standoff_m",c.collision_prefix_standoff_m);
     if(declare_parameter<bool>("command_response_enabled",false)) {
       const auto response=[this](const std::string& prefix) {
         CommandResponseCurve r;

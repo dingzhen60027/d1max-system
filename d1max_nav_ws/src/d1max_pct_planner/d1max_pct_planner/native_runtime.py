@@ -50,6 +50,25 @@ def _digest(path):
     return digest.hexdigest()
 
 
+def _include_directories(flags, working_directory):
+    """Resolve compiler include operands, preserving immutable build evidence.
+
+    A workspace relocation changes the spelling, not the library/header identity.
+    Match actual include roots rather than substrings in comments or definitions.
+    """
+    tokens = iter(shlex.split(flags))
+    for token in tokens:
+        value = None
+        if token in ('-I', '-isystem'):
+            value = next(tokens, None)
+        elif token.startswith('-I'):
+            value = token[2:]
+        elif token.startswith('-isystem'):
+            value = token[len('-isystem'):]
+        if value:
+            yield (working_directory / value).resolve()
+
+
 def vendorverify(vendor_root):
     """Verify installed binaries against CMake's actual GTSAM link evidence.
 
@@ -89,7 +108,8 @@ def vendorverify(vendor_root):
     for token in shlex.split(link_file.read_text()):
         if re.fullmatch(r'libgtsam\.so(?:\.[0-9]+)+', Path(token).name):
             linked.append(_required(target / token))
-    if linked != [gtsam] or str(install) not in flags_file.read_text():
+    includes = set(_include_directories(flags_file.read_text(), target))
+    if linked != [gtsam] or (install / 'include').resolve() not in includes:
         raise NativeRuntimeError('native_build_unverified',
                                  'PCT CMake compile/link evidence does not match bundled GTSAM',
                                  linked=list(map(str, linked)), expected=str(gtsam))

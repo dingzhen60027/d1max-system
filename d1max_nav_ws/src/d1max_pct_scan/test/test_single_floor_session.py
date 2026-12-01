@@ -350,9 +350,19 @@ def test_live_planning_only_retains_real_geometry_without_motion_pipeline(tmp_pa
     assert 'manager.max_yaw_rate' not in params('scan.yaml')
     assert 'manager.tangent_rate_diagnostic_limit' not in params('scan.yaml')
     assert session['local_pipeline_contract']=='local_executor_v1'
-    assert session['local_planning_window']==dict(size_m=[12.,12.,3.],resolution_m=.05,reference_horizon_m=4.,
-        integration_rate_hz=10.,visualization_rate_hz=3.)
-    assert params('reference.yaml')['reference_horizon_m']==params('scan.yaml')['fsm.planning_horizon']==params('scan.yaml')['manager.planning_horizon']==4.
+    window=session['local_planning_window']
+    assert {k:v for k,v in window.items() if k!='reference_horizon_m'}==dict(size_m=[12.,12.,3.],
+        resolution_m=.05,target_horizon_m=4.,integration_rate_hz=10.,visualization_rate_hz=3.)
+    scan=params('scan.yaml')
+    assert scan['fsm.planning_horizon']==scan['manager.planning_horizon']==4.
+    # The route window must let SCAN aim PAST a blocked horizon point
+    # (2026-11-24: 284 targets pulled in front of obstacles, none past them).
+    assert params('reference.yaml')['reference_horizon_m']==window['reference_horizon_m']
+    # ...but only over general terrain: stairs enter at the solver horizon
+    # (2026-11-24: a 5.72 m look at stairs stalled cross-floor starts).
+    assert params('reference.yaml')['solver_horizon_m']==scan['fsm.planning_horizon']
+    assert (scan['fsm.planning_horizon']+scan['fsm.reference_target_forward_margin']
+            +scan['fsm.reference_target_exit_margin']+.25 < window['reference_horizon_m'] <= 6.)
     assert [params('scan.yaml')['grid_map.sliding_map_size_'+axis] for axis in ('x','y','z')]==[12.,12.,3.]
     assert [params('scan.yaml')['grid_map.local_update_range_'+axis] for axis in ('x','y','z')]==[6.,6.,1.5]
     assert params('scan.yaml')['grid_map.use_projected_rays'] is True
@@ -432,8 +442,8 @@ def test_live_execution_uses_default_runtime_parameters_without_calibration_repo
     assert params('bt.yaml')['execution_record_sha256']==entry.sha(record)
     assert params('scan.yaml')['fsm.execution_braking_model_sha256']==entry.sha(record)
     assert params('tracker.yaml')['execution_braking_model_sha256']==entry.sha(record)
-    # Session-only planning clearance changes the shared native XY kernel,
-    # not the robot/self model or SDK writer's already-bound profile identity.
+    # Restored XY planning clearance retains the full nominal body and
+    # leaves self filtering, vertical geometry and the SDK profile unchanged.
     scan=params('scan.yaml')
     assert scan['grid_map.box_length']==pytest.approx(1.03)
     assert scan['grid_map.box_width']==pytest.approx(.40)
@@ -716,3 +726,22 @@ def test_spawn_attempt_failure_is_not_reported_as_pregraph_failure(tmp_path,monk
     with pytest.raises(OSError,match='child_start_failed'):entry.run(tmp_path)
     report=json.loads((tmp_path/'core_startup.json').read_text())
     assert report['phase']=='failed' and report['children_started'] is True
+
+
+def test_reference_window_covers_target_search_and_refresh_lag():
+    from d1max_pct_scan.single_floor_session import reference_window_m
+    scan={'fsm.planning_horizon':4.,'fsm.reference_target_forward_margin':1.,
+          'fsm.reference_target_exit_margin':.2,
+          'grid_map.sliding_map_size_x':12.,'grid_map.sliding_map_size_y':12.}
+    # horizon + look-past margin + exit margin + rolling step + speed x (interval + freshness)
+    assert reference_window_m(scan,.3,.4)==pytest.approx(4.+1.+.2+.25+.3*(.5+.4))
+    assert reference_window_m(scan,.6,.4)>reference_window_m(scan,.3,.4)
+    with pytest.raises(ValueError,match='exceeds_local_map'):
+        reference_window_m({**scan,'grid_map.sliding_map_size_x':10.},.3,.4)
+    for bad in ({'fsm.planning_horizon':0.},{'fsm.reference_target_forward_margin':-1.},
+                {'fsm.reference_target_exit_margin':float('nan')},{'fsm.planning_horizon':True}):
+        with pytest.raises(ValueError,match='invalid_reference_window_inputs'):
+            reference_window_m({**scan,**bad},.3,.4)
+    for speed,freshness in ((0.,.4),(.3,0.),(float('inf'),.4)):
+        with pytest.raises(ValueError,match='invalid_reference_window_inputs'):
+            reference_window_m(scan,speed,freshness)

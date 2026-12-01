@@ -8,7 +8,7 @@ import yaml
 from extract_ground import read_source
 
 root=Path(__file__).resolve().parents[2]
-source=Path('/home/dndx/d1max_nav_ws/maps/processed/sc_pgo_20260919_ground_20260921')
+source=Path('/home/dndx/d1max/nav_ws/maps/processed/sc_pgo_20260919_ground_20260921')
 out=root/'data/traversability/sc_pgo_20260919_ground_20260921'
 out.mkdir(parents=True,exist_ok=True)
 report=json.loads((source/'report.json').read_text())

@@ -14,7 +14,7 @@ import re
 _HERE = Path(__file__).resolve()
 # Vendor documentation bundle that still hosts the SDK bridge, Web and Zenoh
 # configs. It is only the default until the data migration relocates it.
-_VENDOR_BUNDLE = '智元四足机器人D1 Max二次开发文档资料包v0.1.0'
+_VENDOR_BUNDLE = 'd1max/platform'
 RELEASE_DESCRIPTOR = 'release.json'
 
 

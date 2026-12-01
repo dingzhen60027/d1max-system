@@ -124,6 +124,205 @@ TEST(ForwardPreviewGeometry, StraightFiniteTailAndInvalidInputsKeepExplicitSeman
   EXPECT_TRUE(std::isnan(previewReferenceCurvature({1.,0.},{.4,0.},NAN)));
 }
 
+TEST(ExecutableCollisionPrefix, DistantBoundaryPreservesCommandAndNoPrefixReproducesOriginalControl) {
+ const auto c=continuousResponseConfig();TrackerCore bounded(c),original(c);
+ auto measured=odom();measured.planar_speed=.25;measured.velocity_in_frame.x()=.25;
+ prepare(bounded,measured);prepare(original,measured);
+ bounded.recordAppliedOutput(.25,0.,0.,100.,10.);original.recordAppliedOutput(.25,0.,0.,100.,10.);
+ ASSERT_TRUE(bounded.setCollisionPrefix(3.6));
+ auto next=odom(100.05);next.position.x()=.0125;next.velocity_in_frame.x()=next.planar_speed=.25;
+ ASSERT_TRUE(bounded.receiveOdom(next,100.05,10.05));ASSERT_TRUE(original.receiveOdom(next,100.05,10.05));
+ const auto a=bounded.step(100.05,10.05,true),b=original.step(100.05,10.05,true);
+ EXPECT_NEAR(a.forward,b.forward,1e-12);EXPECT_NEAR(a.yaw_rate,b.yaw_rate,1e-12);
+ EXPECT_GT(a.forward,.24);EXPECT_FALSE(a.finished);EXPECT_EQ(bounded.trajectoryId(),1);
+ EXPECT_FALSE(bounded.setCollisionPrefix(NAN));EXPECT_FALSE(bounded.setCollisionPrefix(-.1));
+ EXPECT_FALSE(bounded.setCollisionPrefix(4.));EXPECT_EQ(bounded.collisionPrefixEndTime(),3.6);
+ ASSERT_TRUE(bounded.setCollisionPrefix(std::nullopt));
+ next.stamp=next.posterior_stamp=next.imu_stamp=100.10;next.position.x()=.025;
+ ASSERT_TRUE(bounded.receiveOdom(next,100.1,10.1));ASSERT_TRUE(original.receiveOdom(next,100.1,10.1));
+ const auto recovered=bounded.step(100.1,10.1,true),normal=original.step(100.1,10.1,true);
+ EXPECT_NEAR(recovered.forward,normal.forward,1e-12);EXPECT_NEAR(recovered.yaw_rate,normal.yaw_rate,1e-12);
+}
+
+TEST(ExecutableCollisionPrefix, ControlDrivenApproachStopsWithinPrefixWithContinuousDerivativesAndResumes) {
+ const auto c=continuousResponseConfig();TrackerCore core(c);
+ auto measured=odom();measured.planar_speed=.25;measured.velocity_in_frame.x()=.25;
+ auto goal=task();goal.goal={3.,0.,.55};prepare(core,measured,curve(),goal);
+ core.recordAppliedOutput(.25,0.,0.,100.,10.);ASSERT_TRUE(core.setCollisionPrefix(2.8));
+ const double end=core.collisionPrefixEndHorizontal();double x=0.;Output previous;previous.forward=.25;
+ CommandHistory history;history.output=previous;bool slowed=false;
+ unsigned i=0;
+ for(i=1;i<=240;++i) {
+  x+=previous.forward*.05;const double now=100.+i*.05;auto state=odom(now);
+  state.position.x()=x;state.planar_speed=previous.forward;state.velocity_in_frame.x()=previous.forward;
+  ASSERT_TRUE(core.receiveOdom(state,now,now-90.));core.refreshTaskLease(now-90.);
+  const auto out=core.step(now,now-90.,true);
+  ASSERT_FALSE(out.finished);ASSERT_TRUE(core.active());EXPECT_LE(x,end+1e-5);
+  expectConditionedStep(c,out,history);
+  if(out.forward<.20)slowed=true;
+  previous=out;
+  if(i>30&&out.forward<.0001)break;
+ }
+ EXPECT_TRUE(slowed);EXPECT_LT(previous.forward,.0001);EXPECT_LE(x,end+1e-5);
+ EXPECT_FALSE(previous.finished); // The prefix is neither the route endpoint nor task success.
+ ASSERT_TRUE(core.setCollisionPrefix(std::nullopt));bool resumed=false;
+ for(unsigned j=1;j<=30;++j) {
+  const double now=100.+(i+j)*.05;x+=previous.forward*.05;auto state=odom(now);
+  state.position.x()=x;state.planar_speed=previous.forward;state.velocity_in_frame.x()=previous.forward;
+  ASSERT_TRUE(core.receiveOdom(state,now,now-90.));core.refreshTaskLease(now-90.);
+  const auto out=core.step(now,now-90.,true);expectConditionedStep(c,out,history);previous=out;
+  resumed|=out.forward>.10;
+ }
+ EXPECT_TRUE(resumed);EXPECT_TRUE(core.active());EXPECT_EQ(core.trajectoryId(),1);
+}
+
+TEST(ExecutableCollisionPrefix, StandoffStopsShortOfBlockedPrefixSmoothlyHoldsAndResumes) {
+ // The prefix end is where the planning box first touches the obstacle. The
+ // smooth stop keeps the standoff in reserve so a replacement can still start
+ // and the obstacle stays observable; the hard prefix cap is unchanged.
+ auto c=continuousResponseConfig();c.collision_prefix_standoff_m=.28;TrackerCore core(c);
+ auto measured=odom();measured.planar_speed=.25;measured.velocity_in_frame.x()=.25;
+ auto goal=task();goal.goal={3.,0.,.55};prepare(core,measured,curve(),goal);
+ core.recordAppliedOutput(.25,0.,0.,100.,10.);ASSERT_TRUE(core.setCollisionPrefix(2.8));
+ const double end=core.collisionPrefixEndHorizontal();ASSERT_GT(end-c.collision_prefix_standoff_m,.3);
+ double x=0.;Output previous;previous.forward=.25;CommandHistory history;history.output=previous;
+ bool waiting=false;unsigned i=0;
+ for(i=1;i<=400&&!waiting;++i) {
+  x+=previous.forward*.05;const double now=100.+i*.05;auto state=odom(now);
+  state.position.x()=x;state.planar_speed=previous.forward;state.velocity_in_frame.x()=previous.forward;
+  ASSERT_TRUE(core.receiveOdom(state,now,now-90.));core.refreshTaskLease(now-90.);
+  const auto out=core.step(now,now-90.,true);
+  ASSERT_FALSE(out.finished);ASSERT_FALSE(core.requiresMeasuredReentry());
+  expectConditionedStep(c,out,history);previous=out;
+  waiting=out.reason=="collision_prefix_waiting_replan";
+ }
+ ASSERT_TRUE(waiting)<<core.reason();EXPECT_LT(previous.forward,c.stationary_linear_threshold_mps);
+ // The hold keeps settling the command to rest (same as the prefix-end wait).
+ for(;i<=600&&previous.forward>=.0001;++i) {
+  x+=previous.forward*.05;const double now=100.+i*.05;auto state=odom(now);
+  state.position.x()=x;state.planar_speed=previous.forward;state.velocity_in_frame.x()=previous.forward;
+  ASSERT_TRUE(core.receiveOdom(state,now,now-90.));core.refreshTaskLease(now-90.);
+  const auto out=core.step(now,now-90.,true);
+  EXPECT_EQ(out.reason,"collision_prefix_waiting_replan");expectConditionedStep(c,out,history);previous=out;
+ }
+ ASSERT_LT(previous.forward,.0001);
+ EXPECT_LE(x,end-c.collision_prefix_standoff_m+.03);   // stopped at the standoff...
+ EXPECT_GE(x,end-c.collision_prefix_standoff_m-.08);   // ...not needlessly early
+ EXPECT_TRUE(core.hasCollisionPrefix());
+ ASSERT_TRUE(core.setCollisionPrefix(std::nullopt));bool resumed=false; // verdict cleared
+ for(unsigned j=1;j<=40;++j) {
+  const double now=100.+(i+j)*.05;x+=previous.forward*.05;auto state=odom(now);
+  state.position.x()=x;state.planar_speed=previous.forward;state.velocity_in_frame.x()=previous.forward;
+  ASSERT_TRUE(core.receiveOdom(state,now,now-90.));core.refreshTaskLease(now-90.);
+  const auto out=core.step(now,now-90.,true);
+  // Restart from rest is the existing startup law (unchanged by the standoff,
+  // and identical with a zero standoff at the same pose); bound its slew here.
+  EXPECT_LE(std::abs(out.forward-previous.forward),c.max_acceleration*.05+1e-9);previous=out;
+  resumed|=out.forward>.10;
+ }
+ EXPECT_TRUE(resumed);
+}
+
+TEST(ExecutableCollisionPrefix, LateStandoffStillDeceleratesSmoothlyWithinOriginalPrefix) {
+ // Obstacle seen too late to reach the standoff smoothly: the stop is still
+ // the ordinary conditioned deceleration (no emergency re-entry) and stays
+ // inside the original prefix; it then holds for a replacement.
+ auto c=continuousResponseConfig();c.collision_prefix_standoff_m=.28;TrackerCore core(c);
+ auto measured=odom();measured.planar_speed=.25;measured.velocity_in_frame.x()=.25;
+ auto goal=task();goal.goal={3.,0.,.55};prepare(core,measured,curve(),goal);
+ core.recordAppliedOutput(.25,0.,0.,100.,10.);ASSERT_TRUE(core.setCollisionPrefix(1.6));
+ const double end=core.collisionPrefixEndHorizontal();ASSERT_LT(end,c.collision_prefix_standoff_m+.2);
+ double x=0.;Output previous;previous.forward=.25;CommandHistory history;history.output=previous;
+ bool waiting=false;
+ for(unsigned i=1;i<=400&&!waiting;++i) {
+  x+=previous.forward*.05;const double now=100.+i*.05;auto state=odom(now);
+  state.position.x()=x;state.planar_speed=previous.forward;state.velocity_in_frame.x()=previous.forward;
+  ASSERT_TRUE(core.receiveOdom(state,now,now-90.));core.refreshTaskLease(now-90.);
+  const auto out=core.step(now,now-90.,true);
+  ASSERT_FALSE(out.finished);ASSERT_FALSE(core.requiresMeasuredReentry());EXPECT_LE(x,end+1e-5);
+  expectConditionedStep(c,out,history);previous=out;
+  waiting=out.reason=="collision_prefix_waiting_replan";
+ }
+ EXPECT_TRUE(waiting)<<core.reason();EXPECT_LE(x,end+1e-5);
+}
+
+TEST(ExecutableCollisionPrefix, SlopeUsesHorizontalStoppingDistanceAndClampsSteeringPreview) {
+ const auto c=continuousResponseConfig();auto stair=curve();
+ for(auto& p:stair.points)p.z()=.55+.2*p.x();
+ auto measured=odom();measured.planar_speed=.25;measured.velocity_in_frame={.25,0.,.05};
+ TrackerCore core(c);prepare(core,measured,stair);
+ core.recordAppliedOutput(.25,0.,0.,100.,10.);ASSERT_TRUE(core.setCollisionPrefix(.8));
+ EXPECT_NEAR(core.collisionPrefixEndHorizontal(),.2,1e-6);
+ EXPECT_GT(core.collisionPrefixEndArc(),core.collisionPrefixEndHorizontal());
+ auto state=measured;state.stamp=state.posterior_stamp=state.imu_stamp=100.05;
+ state.position={.0125,0.,.5525};ASSERT_TRUE(core.receiveOdom(state,100.05,10.05));
+ const auto out=core.step(100.05,10.05,true);const auto& d=core.controlDiagnostic();
+ EXPECT_GT(out.forward,0.);EXPECT_LE(d.steering_preview_distance,.1875+1e-5);
+ EXPECT_NEAR(d.remaining_arc,.1875,1e-5);EXPECT_FALSE(out.finished);
+}
+
+TEST(ExecutableCollisionPrefix, AccelerationOnlyProfilesStopInsideBoundaryAcrossControlPeriods) {
+ // Native's older holonomic fixture has no optional jerk smoother. A relay
+ // must not reject its already prefix-aware deceleration just because a
+ // hypothetical full command lease is longer than this control interval.
+ // Check the actual closed-loop command response instead: every interval
+ // remains in the finite geometric domain and reaches an explicit wait.
+ for(const double dt:{.02,.05,.10}) {
+  SCOPED_TRACE(dt);auto c=authorLikeConfig();c.holonomic_yaw_policy="hold_heading";
+  TrackerCore core(c);auto measured=odom();measured.planar_speed=.25;
+  measured.velocity_in_frame.x()=.25;auto goal=task();goal.goal={3.,0.,.55};
+  auto trajectory=curve();trajectory.frozen_yaw=0.;
+  prepare(core,measured,trajectory,goal);core.recordAppliedOutput(.25,0.,0.,100.,10.);
+  ASSERT_TRUE(core.setCollisionPrefix(2.8));const double end=core.collisionPrefixEndHorizontal();
+  double x=0.;Output previous;previous.forward=.25;bool waiting=false;
+  for(unsigned i=1;i<=static_cast<unsigned>(15./dt);++i) {
+   x+=previous.forward*dt;const double now=100.+i*dt;auto state=odom(now);
+   state.position.x()=x;state.planar_speed=previous.forward;state.velocity_in_frame.x()=previous.forward;
+   ASSERT_LE(x,end+1e-8);ASSERT_TRUE(core.receiveOdom(state,now,now-90.));core.refreshTaskLease(now-90.);
+   const auto out=core.step(now,now-90.,true);
+   EXPECT_FALSE(out.finished);EXPECT_TRUE(core.active());
+   EXPECT_LE(std::abs(out.forward-previous.forward),c.max_acceleration*dt+1e-9);
+   EXPECT_GE(out.forward,0.);previous=out;
+   if(out.reason=="collision_prefix_waiting_replan"&&out.forward==0.){waiting=true;break;}
+  }
+  EXPECT_TRUE(waiting)<<core.reason();EXPECT_LE(x,end+1e-8);
+  EXPECT_FALSE(core.holding()); // A local endpoint wait is not lost geometry.
+ }
+}
+
+TEST(ExecutableCollisionPrefix, ReplacementAndRollbackScopeBoundaryToItsActualCurve) {
+ const auto c=continuousResponseConfig();TrackerCore core(c);prepare(core);
+ ASSERT_TRUE(core.setCollisionPrefix(2.));const auto incumbent=core;
+ auto replacement=curve(2);ASSERT_TRUE(core.receiveTrajectory(replacement,100.,10.,true))<<core.candidateReason();
+ EXPECT_FALSE(core.hasCollisionPrefix());EXPECT_EQ(core.trajectoryId(),2);
+ ASSERT_TRUE(core.rollbackGeometry(incumbent,100.));
+ EXPECT_TRUE(core.hasCollisionPrefix());EXPECT_EQ(core.collisionPrefixEndTime(),2.);EXPECT_EQ(core.trajectoryId(),1);
+ core.cancel("explicit_cancel");EXPECT_FALSE(core.hasInstalledGeometry());EXPECT_EQ(core.step(100.05,10.05,true).forward,0.);
+}
+
+TEST(ExecutableCollisionPrefix, ClearReplacementPreservesConditionerDuringForwardMotion) {
+  const auto c=continuousResponseConfig();TrackerCore core(c);
+  auto state=odom();state.planar_speed=.25;state.velocity_in_frame={.25,0.,0.};
+  auto goal=task();goal.goal={3.,0.,.55};prepare(core,state,curve(),goal);
+  core.recordAppliedOutput(.25,0.,0.,100.,10.);ASSERT_TRUE(core.setCollisionPrefix(3.6));
+  Output previous;previous.forward=.25;CommandHistory history;history.output=previous;double x=0.;
+  for(unsigned i=1;i<=24;++i) {
+   const double now=100.+i*.05;x+=previous.forward*.05;state=odom(now);
+   state.position={x,0.,.55};state.planar_speed=previous.forward;
+   state.velocity_in_frame={previous.forward,0.,0.};
+   ASSERT_TRUE(core.receiveOdom(state,now,now-90.));core.refreshTaskLease(now-90.);
+   if(i==12) {
+    auto replacement=curve(2);replacement.start_time=now;
+    for(auto& p:replacement.points)p.x()+=x;
+    ASSERT_TRUE(core.receiveTrajectory(replacement,now,now-90.,true))<<core.candidateReason();
+    EXPECT_FALSE(core.hasCollisionPrefix());
+   }
+   const auto out=core.step(now,now-90.,true);expectConditionedStep(c,out,history);
+   EXPECT_GT(out.forward,.10);EXPECT_FALSE(out.finished);previous=out;
+  }
+  EXPECT_EQ(core.trajectoryId(),2);
+}
+
 TEST(ForwardPreviewGeometry, MeasuredEntryWithZeroCurrentCurvatureCanSeeFutureReturn) {
   for(double side:{-1.,1.}) {
     const auto c=forwardNavigationConfig();auto t=curve();
@@ -1251,6 +1450,144 @@ TEST(ContinuousSteering, RearTurnMeasuredYawResponseConvergesFromBothSidesWithou
     }
     EXPECT_TRUE(passed100);EXPECT_TRUE(forward);EXPECT_LT(std::abs(yaw),.05);
     EXPECT_LT(travel,M_PI+.20);
+  }
+}
+
+namespace {
+Config rearTurnLiveConfig() {
+  auto c=continuousResponseConfig();c.heading_threshold=.8;
+  c.lookahead=1.2;
+  c.kp_yaw=.9;c.yaw_damping_gain=.4;c.steering_error_scale_rad=.02;c.max_yaw_jerk=4.;
+  c.forward_response.maximum_fraction=.5;return c;
+}
+}
+
+TEST(RearTurnManeuver, RearAcquisitionDoesNotResumeTranslationAtSixtyDegreesAcrossCurveRefresh) {
+  const auto c=rearTurnLiveConfig();
+  for(double side:{-1.,1.}) {
+    TrackerCore core(c);prepare(core,odom(100.,-side*179.*M_PI/180.));CommandHistory history;
+    int tick=0;double maximum_premature_sdk=0.,maximum_premature_speed=0.;bool resumed=false;
+    // Measured headings exercise the entire turn, not only the +/-pi sign
+    // cut. These are controller inputs, not claims of simulated physical yaw.
+    for(double degrees:{179.,-179.,150.,100.,90.,80.,60.,48.,46.,44.,40.,35.,30.,25.,23.,20.,10.,0.}) {
+      for(int repeat=0;repeat<12;++repeat) {
+        const double now=100.+(++tick)*.05,receipt=now-90.;
+        auto measured=odom(now,-side*degrees*M_PI/180.);
+        ASSERT_TRUE(core.receiveOdom(measured,now,receipt));core.refreshTaskLease(receipt);
+        if(repeat%3==0) {auto replacement=curve(tick+1);replacement.start_time=now;
+          ASSERT_TRUE(core.receiveTrajectory(replacement,now,receipt))<<core.candidateReason();}
+        const auto out=core.step(now,receipt,true);expectConditionedStep(c,out,history);
+        EXPECT_TRUE(core.active());EXPECT_FALSE(out.frozen);
+        if(std::abs(degrees)*M_PI/180.>=c.heading_threshold) {
+          maximum_premature_speed=std::max(maximum_premature_speed,out.forward);
+          maximum_premature_sdk=std::max(maximum_premature_sdk,c.forward_response.map(out.forward));
+          EXPECT_DOUBLE_EQ(out.forward,0.)<<degrees;
+          EXPECT_DOUBLE_EQ(core.controlDiagnostic().forward_target,0.)<<degrees;
+          EXPECT_EQ(core.controlDiagnostic().steering_phase,"rear_target_turn");
+          EXPECT_GT(side*core.controlDiagnostic().yaw_target,0.);
+        } else resumed|=out.forward>0.;
+      }
+    }
+    EXPECT_TRUE(resumed);EXPECT_GT(history.output.forward,.1);
+    EXPECT_EQ(core.controlDiagnostic().steering_phase,"continuous_path_tracking");
+    std::cout<<"REAR_TURN side="<<side<<" premature_speed="<<maximum_premature_speed
+      <<" premature_sdk="<<maximum_premature_sdk<<" resumed_speed="<<history.output.forward<<std::endl;
+  }
+}
+
+TEST(RearTurnManeuver, FrontTurnsRetainExistingTargetsWithoutRearHistory) {
+  const auto c=rearTurnLiveConfig();
+  for(double degrees:{-85.,-60.,-40.,-4.,0.,4.,40.,60.,85.}) {
+    TrackerCore core(c);const auto measured=odom(100.,degrees*M_PI/180.);prepare(core,measured);
+    CommandHistory history;
+    for(int tick=1;tick<=20;++tick) {
+      const double now=100.+tick*.05,receipt=now-90.;auto body=odom(now,measured.yaw);
+      ASSERT_TRUE(core.receiveOdom(body,now,receipt));core.refreshTaskLease(receipt);
+      const auto out=core.step(now,receipt,true);expectConditionedStep(c,out,history);
+      const auto& d=core.controlDiagnostic();
+      const auto original=forwardSteeringTarget({c.min_lookahead_distance_m,c.steering_error_scale_rad,
+        c.kp_yaw,c.yaw_damping_gain},{1.,0.},{0.,0.},d.curve_speed,body.yaw,0.,0.)
+        .withTwistLimits(d.speed_cap,c.max_yaw_rate);
+      EXPECT_DOUBLE_EQ(d.forward_target,original.forward)<<degrees;
+      EXPECT_DOUBLE_EQ(d.heading_weight,original.heading_weight)<<degrees;
+      EXPECT_NEAR(d.yaw_target,original.yawAtForward(out.forward),1e-14)<<degrees;
+      EXPECT_EQ(d.steering_phase,"continuous_path_tracking");EXPECT_GT(out.forward,0.);
+    }
+  }
+}
+
+TEST(RearTurnManeuver, MovingRearEntryDeceleratesThroughExistingConditionerNotAnAbruptZero) {
+  const auto c=rearTurnLiveConfig();TrackerCore core(c);prepare(core,odom(100.,-M_PI));
+  // Actual sender reconciliation supplies the already-applied command. Do not
+  // pretend the robot was stationary when the new direction was acquired.
+  core.reconcileSubmittedVelocity(.15,0.,0.);CommandHistory history;history.output.forward=.15;
+  double first=0.;bool reached_zero=false;
+  for(int tick=1;tick<=120;++tick) {
+    const double now=100.+tick*.05,receipt=now-90.;auto body=odom(now,-M_PI);
+    ASSERT_TRUE(core.receiveOdom(body,now,receipt));core.refreshTaskLease(receipt);
+    const auto previous=history.output;
+    const auto out=core.step(now,receipt,true);expectConditionedStep(c,out,history);
+    if(tick==1)first=out.forward;
+    EXPECT_LE(out.forward,previous.forward+1e-12);EXPECT_DOUBLE_EQ(core.controlDiagnostic().forward_target,0.);
+    EXPECT_FALSE(core.controlDiagnostic().input_limit_override);EXPECT_FALSE(out.frozen);
+    reached_zero|=out.forward==0.;
+  }
+  EXPECT_GT(first,0.);EXPECT_LT(first,.15);EXPECT_TRUE(reached_zero);
+}
+
+TEST(RearTurnManeuver, CurrentIntentSurvivesPreparedCloneAndPauseButNotNewTask) {
+  const auto c=rearTurnLiveConfig();auto slow=curve();for(auto& k:slow.knots)k*=10.;
+  TrackerCore current(c);prepare(current,odom(),slow);TrackerCore prepared(current);
+  auto body=odom(100.05,-179.*M_PI/180.);
+  ASSERT_TRUE(current.receiveOdom(body,100.05,10.05));current.refreshTaskLease(10.05);
+  EXPECT_DOUBLE_EQ(current.step(100.05,10.05,true).forward,0.);
+  body=odom(100.10,-60.*M_PI/180.);
+  ASSERT_TRUE(current.receiveOdom(body,100.10,10.10));current.refreshTaskLease(10.10);
+  ASSERT_TRUE(prepared.refreshPreparedState(current,100.10,10.10));
+  EXPECT_DOUBLE_EQ(prepared.step(100.10,10.10,true).forward,0.);
+  EXPECT_EQ(prepared.controlDiagnostic().steering_phase,"rear_target_turn");
+  prepared.suspendOutput(100.15,10.15,"waiting_native_result",false);
+  body=odom(100.20,-60.*M_PI/180.);
+  ASSERT_TRUE(prepared.receiveOdom(body,100.20,10.20));prepared.refreshTaskLease(10.20);
+  EXPECT_DOUBLE_EQ(prepared.step(100.20,10.20,true).forward,0.);
+  EXPECT_EQ(prepared.controlDiagnostic().steering_phase,"rear_target_turn");
+  prepared.cancel("user_cancel");auto next=task();next.generation=2;next.issued_at=100.25;
+  ASSERT_TRUE(prepared.receiveTask(next,100.25,10.25));
+  auto replacement=curve(2);replacement.generation=2;replacement.start_time=100.25;
+  ASSERT_TRUE(prepared.receiveTrajectory(replacement,100.25,10.25));
+  body=odom(100.30,-60.*M_PI/180.);
+  ASSERT_TRUE(prepared.receiveOdom(body,100.30,10.30));prepared.refreshTaskLease(10.30);
+  EXPECT_GT(prepared.step(100.30,10.30,true).forward,0.);
+  EXPECT_EQ(prepared.controlDiagnostic().steering_phase,"continuous_path_tracking");
+}
+
+TEST(RearTurnManeuver, CommandDrivenTurnKeepsCenterUntilForwardAcquisition) {
+  const auto c=rearTurnLiveConfig();
+  for(double side:{-1.,1.}) {
+    double yaw=-side*179.*M_PI/180.,v=0.,w=0.,premature_excursion=0.,turn_excursion=0.;
+    Eigen::Vector2d position=Eigen::Vector2d::Zero();TrackerCore core(c);
+    prepare(core,odom(100.,yaw));CommandHistory history;bool acquired=false;
+    for(int tick=1;tick<=800;++tick) {
+      const double now=100.+tick*.05,receipt=now-90.;auto body=odom(now,yaw);
+      body.position.head<2>()=position;body.planar_speed=v;
+      body.velocity_in_frame.head<2>()=Eigen::Rotation2Dd(yaw)*Eigen::Vector2d(v,0.);
+      body.angular_velocity_in_frame.z()=w;
+      ASSERT_TRUE(core.receiveOdom(body,now,receipt));core.refreshTaskLease(receipt);
+      const auto out=core.step(now,receipt,true);expectConditionedStep(c,out,history);
+      ASSERT_FALSE(out.frozen)<<out.reason;ASSERT_TRUE(core.active());
+      // Deliberately simple command-driven plant: 1 m/s per unit planar
+      // fraction, 2 rad/s per unit yaw fraction. Both variants use the SAME
+      // real tracker and V4 map. This is not a measured D1 dynamics model or
+      // physical clearance proof; report center drift, not a certified radius.
+      v=c.forward_response.map(out.forward);w=2.*c.yaw_response.map(out.yaw_rate);
+      if(std::abs(yaw)>=c.heading_threshold)premature_excursion=std::max(premature_excursion,position.norm());
+      turn_excursion=std::max(turn_excursion,std::abs(position.y()));
+      if(std::abs(yaw)<.5*c.heading_threshold) {acquired=true;break;}
+      position+=Eigen::Rotation2Dd(yaw)*Eigen::Vector2d(v*.05,0.);yaw+=w*.05;
+    }
+    EXPECT_TRUE(acquired);EXPECT_DOUBLE_EQ(premature_excursion,0.);
+    std::cout<<"REAR_CLOSED_LOOP side="<<side<<" premature_excursion="<<premature_excursion
+      <<" lateral_excursion="<<turn_excursion<<" acquired="<<acquired<<std::endl;
   }
 }
 

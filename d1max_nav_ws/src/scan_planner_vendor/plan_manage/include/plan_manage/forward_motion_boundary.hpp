@@ -75,4 +75,23 @@ inline ForwardMotionBoundary selectForwardMotionBoundary(const Eigen::Vector3d& 
   out.regularized=out.velocity_residual_mps>0.;return out;
 }
 
+// Start acceleration for a rolling solve from the acquired body. Each solve
+// restarts at the measured speed, which lags the command by the actuation
+// delay; with a zero start the next curve can never gain speed faster than its
+// own first-knot jerk, so the body settled near the startup speed. Continue
+// only the committed curve's planned SPEED-UP along the measured direction:
+// braking already belongs to the follower's endpoint/prefix envelopes, and a
+// fixed deceleration near rest could reverse a forward-only curve. Lateral
+// (curvature) acceleration is not carried: steering previews the accepted
+// curve's geometry. Near rest the direction is unreliable and nothing carries.
+inline Eigen::Vector3d continuationAcceleration(const Eigen::Vector3d& measured_velocity,
+    const Eigen::Vector3d& planned_acceleration,double maximum_acceleration) {
+  const double speed=measured_velocity.norm();
+  if(!measured_velocity.allFinite()||!planned_acceleration.allFinite()||
+     !std::isfinite(maximum_acceleration)||maximum_acceleration<=0.||
+     speed<measured_candidate_join_velocity_tolerance_mps)return Eigen::Vector3d::Zero();
+  const Eigen::Vector3d tangent=measured_velocity/speed;
+  return std::clamp(planned_acceleration.dot(tangent),0.,maximum_acceleration)*tangent;
+}
+
 } // namespace scan_planner

@@ -55,6 +55,25 @@ def load(path):
     return {**profile, 'kinematic_profile': 'holonomic_xyyaw' if model == 'holonomic' else 'forward_yaw'}
 
 
+def response_lead(record):
+    """Measured forward command-to-body lag, from actuation_calibration.py.
+
+    A response with pure delay D and first-order time constant tau trails a
+    ramp by D + tau. The follower reads the accepted curve's speed that far
+    ahead of measured progress. A profile without this measurement keeps the
+    historical zero lead; the value is a record field, never a tuning knob.
+    """
+    measured = (record or {}).get('measurements') or {}
+    values = [measured.get(key) for key in
+              ('forward_response_delay_s', 'forward_response_time_constant_s')]
+    if all(value is None for value in values):
+        return 0.
+    if any(type(value) not in (int, float) or not math.isfinite(value) or value < 0.
+           for value in values) or sum(values) > .5:
+        raise ValueError('invalid_measured_forward_response_lag')
+    return float(sum(values))
+
+
 def command_response_parameters(tracking, record):
     """Project ONE immutable actuator description, without owning the SDK.
 
@@ -64,7 +83,8 @@ def command_response_parameters(tracking, record):
     """
     parameters = dict(command_response_enabled=False,
         max_input_rate=tracking['max_input_rate_per_s'],
-        max_input_acceleration=tracking['max_input_acceleration_per_s2'])
+        max_input_acceleration=tracking['max_input_acceleration_per_s2'],
+        response_lead_s=response_lead(record) if tracking['align_then_forward'] else 0.)
     if not tracking['align_then_forward'] or not record:
         return parameters
     from .execution_timing import validate_sdk_input_mapping

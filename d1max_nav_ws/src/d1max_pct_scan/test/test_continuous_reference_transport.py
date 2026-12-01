@@ -51,10 +51,16 @@ def transport(**kwargs):
     return value, output
 
 
-@pytest.mark.parametrize('bad',[-1.,.49,4.01,float('nan'),True])
+@pytest.mark.parametrize('bad',[-1.,.49,8.01,float('nan'),True])
 def test_reference_horizon_is_explicit_and_bounded(bad):
     with pytest.raises(ValueError):
         transport(reference_horizon_m=bad)
+
+
+@pytest.mark.parametrize('bad',[.49,5.73,float('nan'),True,'4'])
+def test_solver_horizon_is_bounded_by_the_window(bad):
+    with pytest.raises(ValueError):
+        transport(reference_horizon_m=5.72,solver_horizon_m=bad)
 
 
 def test_two_metre_reference_window_does_not_implicitly_publish_four_metres():
@@ -69,6 +75,35 @@ def test_two_metre_reference_window_does_not_implicitly_publish_four_metres():
     assert proposal.path.poses[-1].pose.position.x==2.
     assert acknowledge(value,proposal)
     assert not value.covers_current_segment_end()
+
+
+def test_derived_window_publishes_route_past_the_solver_horizon():
+    # Session prepare derives ~5.7 m from SCAN's 4 m horizon + 1 m look-past
+    # + 0.2 m exit margin + refresh lag, so a blocked horizon point has route
+    # beyond it to aim at. The window must actually carry that route.
+    value,output=transport(reference_horizon_m=5.72)
+    route=snapshot(points=[[float(x),0.,0.] for x in range(8)])
+    message=envelope()
+    message.route_hash=route.route_hash
+    message.snapshot=to_message(route,session_id='session',task_id='task',route_id='route',
+        epoch=1,seed_id='seed',stamp=message.source_stamp)
+    value.on_route(message,current_source_ns=BASE_NS,now_monotonic=100.)
+    proposal=on_state(value)
+    assert proposal.path.poses[-1].pose.position.x==pytest.approx(5.72)
+
+
+def test_solver_horizon_keeps_the_long_window_on_general_terrain():
+    # Floor-only route: the general-terrain rule changes nothing here.
+    value,output=transport(reference_horizon_m=5.72,solver_horizon_m=4.)
+    assert value.solver_horizon_m==4.
+    route=snapshot(points=[[float(x),0.,0.] for x in range(8)])
+    message=envelope()
+    message.route_hash=route.route_hash
+    message.snapshot=to_message(route,session_id='session',task_id='task',route_id='route',
+        epoch=1,seed_id='seed',stamp=message.source_stamp)
+    value.on_route(message,current_source_ns=BASE_NS,now_monotonic=100.)
+    proposal=on_state(value)
+    assert proposal.path.poses[-1].pose.position.x==pytest.approx(5.72)
 
 
 def test_terminal_coverage_is_geometry_only_and_reanchoring_still_due():

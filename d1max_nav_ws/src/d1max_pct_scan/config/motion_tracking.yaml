@@ -3,7 +3,8 @@ schema_version: 1
 motion_model: holonomic
 heading_policy: path_tangent
 # Keep the platform's holonomic capability, but navigation requests only
-# forward + continuous steering. Historical parameter name: NOT stop/align/go.
+# forward + continuous steering. Rear-path acquisition first turns in place;
+# ordinary front-path corrections never enter a stop/align/go cycle.
 align_then_forward: true
 controller_frequency_hz: 20.0
 diagnostics_frequency_hz: 5.0
@@ -15,7 +16,8 @@ max_lookahead_distance_m: 0.80
 position_gain: 0.80
 yaw_gain: 0.90
 heading_error_threshold_rad: 0.80
-# Smoothly subtract small heading error; no engage/release angle or phase.
+# Smoothly subtract small following error; rear acquisition alone uses the
+# heading threshold above and its half-threshold for a smooth forward blend.
 steering_error_scale_rad: 0.02
 velocity_damping_gain: 0.0
 yaw_damping_gain: 0.40

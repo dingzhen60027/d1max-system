@@ -6,7 +6,7 @@ export D1MAX_NAV_ROOT="$STAGE_WS"
 export D1MAX_RELEASE=$(/usr/bin/python3 "$STAGE_WS/tools/release/single_floor_entry_preflight.py" select --nav-root "$STAGE_WS")
 export PYTHONPATH=
 source /opt/ros/humble/setup.bash
-STAGE_RMW="${D1MAX_RMW_PREFIX:-$HOME/智元四足机器人D1 Max二次开发文档资料包v0.1.0/d1max_ros2/local/opt/ros/humble}"
+STAGE_RMW="${D1MAX_RMW_PREFIX:-$HOME/d1max/platform/d1max_ros2/local/opt/ros/humble}"
 export AMENT_PREFIX_PATH="$STAGE_RMW:$AMENT_PREFIX_PATH"
 export CMAKE_PREFIX_PATH="$STAGE_RMW:$CMAKE_PREFIX_PATH"
 export LD_LIBRARY_PATH="$STAGE_RMW/lib:$STAGE_RMW/opt/zenoh_cpp_vendor/lib:$LD_LIBRARY_PATH"

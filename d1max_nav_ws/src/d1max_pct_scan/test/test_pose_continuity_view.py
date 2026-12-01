@@ -41,3 +41,32 @@ def test_identity_fault_withdrawal_blocks_late_positive_until_real_typed_pose():
     assert not observe(c,late) and c.sample is None
     c.bind_real_pose()
     assert observe(c,late)
+
+
+def held_sample(**change):
+    v=sample();v.update(quality='map_alignment_held',posterior_stamp_ns=100_200_000_000,
+        imu_stamp_ns=100_350_000_000,valid_until_ns=100_440_000_000,hold_age_sec=12.5,
+        hold_reason='global_correction_jump');v.update(change);return v
+
+def test_held_map_alignment_is_a_short_display_lease_with_disclosed_age():
+    c=PoseContinuityView('s','map');assert observe(c,held_sample())
+    assert c.lease(identity=IDENTITY,now_ns=100_360_000_000,monotonic=1.)==pytest.approx(.08)
+    assert c.held(identity=IDENTITY,now_ns=100_360_000_000,monotonic=1.)=={
+        'age_sec':12.5,'reason':'global_correction_jump'}
+    assert c.held(identity=IDENTITY,now_ns=100_450_000_000,monotonic=1.09) is None
+    assert c.sample['motion_usable'] is False
+
+@pytest.mark.parametrize('change',[{'valid_until_ns':100_470_000_000},{'posterior_stamp_ns':99_800_000_000},
+    {'imu_stamp_ns':100_200_000_000},{'hold_age_sec':-1.},{'hold_age_sec':float('nan')},
+    {'hold_age_sec':'12'},{'motion_usable':True},{'quality':'tracking'},{'frame_id':'d1max_loc_odom'}])
+def test_held_display_rejects_long_lease_stale_sources_or_undisclosed_age(change):
+    c=PoseContinuityView('s','map');assert not observe(c,held_sample(**change)) and c.sample is None
+
+def test_imu_gap_model_is_not_reported_as_held_alignment():
+    c=PoseContinuityView('s','map');assert observe(c)
+    assert c.held(identity=IDENTITY,now_ns=100_360_000_000,monotonic=1.) is None
+
+def test_configured_frames_replace_the_d1max_defaults():
+    c=PoseContinuityView('s','map',map_frame='go2_map',body_frame='go2_base')
+    assert not observe(c)
+    assert observe(c,held_sample(frame_id='go2_map',body_frame='go2_base'))

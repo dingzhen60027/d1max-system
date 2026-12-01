@@ -10,7 +10,7 @@
 ## 使用
 
 ```bash
-cd /home/dndx/d1max_nav_ws
+cd /home/dndx/d1max/nav_ws
 scripts/navigation/start_nav2_localization_test.sh start --mode offline
 scripts/navigation/start_nav2_localization_test.sh status
 scripts/navigation/start_nav2_localization_test.sh stop

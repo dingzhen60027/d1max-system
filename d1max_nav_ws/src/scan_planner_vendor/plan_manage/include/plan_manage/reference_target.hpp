@@ -30,6 +30,7 @@ struct ReferenceTargetOptions {
   // of assuming its final body heading is the distant start-to-target chord.
   // This only selects an endpoint; it cannot certify the connector or curve.
   bool require_chord_heading{true};
+  bool reversing_portal{false};
 };
 
 struct ReferenceTargetResult {
@@ -137,6 +138,27 @@ ReferenceTargetResult selectReferenceTarget(
       }
       result.valid=true;result.reason="reference_target_final_endpoint_reseed";return result;
     }
+  }
+  // A real switchback portal is an intermediate destination. A cold start
+  // between its measured crossing radius and the ordinary .2 m no-hover
+  // bound must still be able to solve the remaining literal approach.
+  const auto& endpoint=reference.points.back();
+  const double gap=(endpoint-actual_start).norm();
+  if(options.reversing_portal&&gap>.01&&reference.length()-progress<=.2+1e-9) {
+    result.arc=reference.length();result.point=endpoint;
+    const Eigen::Vector3d tangent=endpoint-reference.sample(std::max(0.,result.arc-options.sample_step));
+    const double yaw=std::atan2(tangent.y(),tangent.x());
+    const int value=occupancy(endpoint,yaw);result.observe(endpoint,value,yaw);
+    if(value!=0)return result;
+    const Eigen::Vector2d chord=(endpoint-actual_start).head<2>();
+    if(options.require_chord_heading&&chord.norm()>1e-6) {
+      const double heading=std::atan2(chord.y(),chord.x());
+      if(std::abs(std::remainder(heading-yaw,2.*M_PI))>1e-6) {
+        const int value=occupancy(endpoint,heading);result.observe(endpoint,value,heading);
+        if(value!=0)return result;
+      }
+    }
+    result.valid=true;result.reason="reference_target_reversing_portal";return result;
   }
   // Exhaustion is missing forward reference, not an occupied target. A side
   // search cannot reconstruct the next semantic segment and must not hide

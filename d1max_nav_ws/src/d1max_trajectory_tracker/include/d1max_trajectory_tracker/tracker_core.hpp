@@ -159,7 +159,8 @@ struct Config
   std::string motion_model{"forward_yaw"}, holonomic_yaw_policy{"path_tangent"};
   // Navigation strategy, independent of the platform's holonomic capability.
   // Legacy parameter name for forward + continuous steering on the admitted
-  // path (never sideways SDK drift), not a stop/fully-align/go state machine.
+  // path (never sideways SDK drift). Only rear-path acquisition holds forward
+  // demand; ordinary following has no stop/fully-align/go state machine.
   bool align_then_forward{false};
   double max_speed{0.30}, max_yaw_rate{0.50};
   double max_acceleration{0.35}, max_yaw_acceleration{0.80};
@@ -170,6 +171,19 @@ struct Config
   // response. These describe INPUT fractions, never measured body dynamics.
   CommandResponseCurve forward_response,yaw_response;
   double max_input_rate{1.6},max_input_acceleration{12.0};
+  // Measured command-to-body lag (actuation_calibration.py). The along-path
+  // speed request is read this far ahead of measured progress on the SAME
+  // accepted curve; progress, tangent and every cap stay at the measured
+  // state. Zero keeps the historical feed-forward at measured progress.
+  double response_lead_s{0.0};
+  // On a blocked-ahead executable prefix, the smooth (jerk-limited) stop aims
+  // this far short of the prefix end; the hard prefix cap is unchanged. The
+  // prefix end is where the planning box first touches the obstacle: stopping
+  // there leaves no room for any replacement curve to start (its first knot
+  // already collides) and puts the obstacle in the sensors' near blind zone,
+  // where it is never re-observed and so never cleared. Zero keeps the
+  // historical stop at the prefix end.
+  double collision_prefix_standoff_m{0.0};
   double task_timeout{0.75}, odom_timeout{0.40}, trajectory_timeout{5.0};
   double lookahead{0.8}, kp_position{0.8}, kp_yaw{1.5};
   // Measured-state damping. Zero preserves the legacy proportional controller.
@@ -231,8 +245,11 @@ struct Config
     if(forward_response.enabled()!=yaw_response.enabled()||
        (forward_response.enabled()&&!align_then_forward)||
        !finite(max_input_rate)||max_input_rate<=0.||max_input_rate>8.||
-       !finite(max_input_acceleration)||max_input_acceleration<=0.||max_input_acceleration>80.)
+       !finite(max_input_acceleration)||max_input_acceleration<=0.||max_input_acceleration>80.||
+       !finite(response_lead_s)||response_lead_s<0.||response_lead_s>.5)
       throw std::invalid_argument("invalid_command_response_conditioner");
+    if(!finite(collision_prefix_standoff_m)||collision_prefix_standoff_m<0.||collision_prefix_standoff_m>1.)
+      throw std::invalid_argument("invalid_collision_prefix_standoff");
     if (session_id.empty() || planning_frame.empty() || base_frame.empty() ||
         (require_versioned_identity && (map_version_id.empty() || map_frame.empty() ||
          planning_frame == map_frame)))
@@ -990,6 +1007,7 @@ public:
       floor_anchor_valid_ = false;
       holonomic_heading_valid_=false;goal_stationary_samples_=0;goal_stationary_first_=goal_stationary_source_=0.;
       path_turn_intent_.reset();goal_turn_intent_.reset();
+      rear_turn_translation_.reset();
       stair_steering_history_.reset();stair_steering_scope_valid_=false;
       last_steering_sample_={};
       measured_arc_ = committed_arc_ = execution_time_ = 0.;
@@ -1226,6 +1244,7 @@ public:
     trajectory_received_ = received;
     trajectory_start_ = trajectory.start_time;
     duration_ = duration;
+    collision_prefix_end_.reset();
     trajectory_min_z_ = min_z;
     trajectory_max_z_ = max_z;
     planar_scale_ = planar_scale;
@@ -1377,7 +1396,7 @@ public:
       cancel("task_outside_single_floor_envelope");
       return stop();
     }
-    const bool position_at_goal=(task_.goal.head<2>()-odom_.position.head<2>()).norm()<=config_.goal_tolerance&&
+    const bool position_at_goal=!hasCollisionPrefix()&&(task_.goal.head<2>()-odom_.position.head<2>()).norm()<=config_.goal_tolerance&&
       std::abs(task_.goal.z()-odom_.position.z())<=config_.goal_height_tolerance;
     const bool measured_goal_stationary=position_at_goal&&
       std::max(odom_.planar_speed,odom_.velocity_in_frame.head<2>().norm())<=config_.stationary_linear_threshold_mps&&
@@ -1388,7 +1407,7 @@ public:
       // Reaching it while still moving is not a request for another local
       // route. This changes neither the limiter nor measured-rest criteria;
       // an intermediate finite endpoint still requests its normal successor.
-      if(needsTerminalReplan(ros_now)&&!position_at_goal) {
+      if(needsTerminalReplan(ros_now)&&!position_at_goal&&!hasCollisionPrefix()) {
         local_endpoint_waiting_=true;
         // Outside SCAN's bounded actual-body connector, only a fresh solve
         // can supply a valid return trajectory. Keep the task and immutable
@@ -1487,6 +1506,15 @@ public:
       Eigen::Vector2d tangent=speed>1e-9 ? Eigen::Vector2d(velocity.head<2>()/speed) :
         Eigen::Vector2d::Zero();
       double command_speed=speed;
+      // Every rolling candidate starts at the measured body. Requesting only
+      // the speed at measured progress therefore restarts the request at the
+      // LAGGING measured speed on each replacement, and the body can never
+      // accelerate faster than one solve period of curve jerk. Ask for what
+      // this curve plans one measured actuation lag ahead instead; braking
+      // toward its end (or prefix end) starts that same lag earlier.
+      if(config_.response_lead_s>0.)
+        command_speed=velocityAt(std::min(collisionPrefixEndTime(),
+          execution_time_+config_.response_lead_s)).head<2>().norm();
       // A native curve joined to a stationary measured body has v(0)=0.
       // Measured-only progress plus v(s) feed-forward would then self-lock:
       // no command -> no body motion -> no new s -> no command. Use a bounded
@@ -1504,13 +1532,15 @@ public:
         config_.forward_response.enabled()?
           config_.forward_response.reference*config_.forward_response.blend_ratio:0.));
       const double startup_distance=startup_speed/config_.kp_position;
-      if(speed<startup_speed&&arcTable().back()>measured_arc_) {
+      // Never bootstrap forward into a blocked prefix's reserved standoff.
+      if(speed<startup_speed&&collisionPrefixEndArc()>measured_arc_&&
+         (!hasCollisionPrefix()||config_.collision_prefix_standoff_m<=0.||collisionPrefixStopRemaining()>0.)) {
         // Sample before the stopping endpoint: its exact zero derivative is
         // a terminal boundary, not evidence that a short forward curve has
         // no start direction. Endpoint braking itself remains authoritative.
         const double current_horizontal=prepared_geometry_->horizontalAt(measured_arc_);
         const double preview_arc=prepared_geometry_->arcAtHorizontal(current_horizontal+std::min(
-          startup_distance,.5*(prepared_geometry_->horizontal_arcs.back()-current_horizontal)));
+          startup_distance,.5*collisionPrefixStopRemaining()));
         const auto preview_velocity=velocityAt(timeAtArc(preview_arc));
         const double preview_speed=preview_velocity.head<2>().norm();
         const double reachable_preview=config_.kp_position*(prepared_geometry_->horizontalAt(preview_arc)-current_horizontal);
@@ -1518,7 +1548,7 @@ public:
         // future derivative, or measured-only progress can still self-lock.
         // The SAME current-curve speed/acceleration/stopping envelope below
         // remains authoritative; no curve clock or sensor source is advanced.
-        command_speed=std::max(speed,reachable_preview);
+        command_speed=std::max(command_speed,reachable_preview);
         if(speed<=1e-9&&command_speed>1e-9) {
           // The exact zero tangent has no direction. Prefer the first local
           // forward tangent (within 1 mm), not a chord across a future bend.
@@ -1537,7 +1567,7 @@ public:
         const auto direction=scan_planner::nearCurveDirection(
           [this](double t){const auto p=positionAt(t);return std::array<double,3>{p.x(),p.y(),p.z()};},
           [this](double t){const auto v=velocityAt(t);return std::array<double,3>{v.x(),v.y(),v.z()};},
-          execution_time_,duration_);
+          execution_time_,collisionPrefixEndTime());
         if(direction) {
           const Eigen::Vector2d v(direction->direction[0],direction->direction[1]);tangent=v.normalized();
         } else tangent.setZero();
@@ -1562,6 +1592,12 @@ public:
       if(!world.allFinite()) {invalidateTrajectory("nonfinite_controller_output");return stop();}
       double cap=std::min(config_.max_speed*planar_scale_,
         prepared_geometry_->brakingLimitAt(measured_arc_,.5*config_.max_acceleration));
+      // A future blocked tail is not a current collision. Follow the SAME
+      // immutable curve inside SCAN's completed safe prefix, reserving the
+      // ordinary endpoint braking distance before its end. This is arithmetic
+      // over SCAN's range, not another map check or a renewable proof lease.
+      if(hasCollisionPrefix())cap=std::min(cap,std::sqrt(config_.max_acceleration*planar_scale_*
+        collisionPrefixRemainingHorizontal()));
       // XY overlap with a goal on another floor is not arrival. Retain the
       // exact flat-goal braking law, but do not apply it on an intermediate
       // curve while the actual support level is still different. The finite
@@ -1571,15 +1607,15 @@ public:
           (task_.goal.head<2>()-odom_.position.head<2>()).norm()));
       control_diagnostic_.valid=true;control_diagnostic_.final_endpoint=isFinalCurveEndpoint();
       control_diagnostic_.curve_speed=speed;
-      control_diagnostic_.remaining_arc=std::max(0.,prepared_geometry_->horizontal_arcs.back()-
-        prepared_geometry_->horizontalAt(measured_arc_));
+      control_diagnostic_.remaining_arc=collisionPrefixRemainingHorizontal();
       control_diagnostic_.goal_distance=(task_.goal.head<2>()-odom_.position.head<2>()).norm();
       control_diagnostic_.speed_cap=control_diagnostic_.jerk_target_cap=cap;
       if(config_.max_jerk>0.) {
         const Eigen::Vector2d previous(last_output_.forward,last_output_.lateral);
         const double along_acceleration=previous.norm()>1e-9?
           command_planar_acceleration_.dot(previous/previous.norm()):command_planar_acceleration_.norm();
-        const double remaining=control_diagnostic_.remaining_arc;
+        // A blocked prefix's smooth stop aims short of its end by the standoff.
+        const double remaining=collisionPrefixStopRemaining();
         // This OPTIONAL smoother supplies an early deceleration TARGET, not
         // another hard motion cap. A replacement accepted by the existing
         // curve envelope must not immediately hard-zero merely because the
@@ -1610,9 +1646,26 @@ public:
           }
         }
       }
-      const bool at_local_end=arcTable().back()-measured_arc_<=.02&&
-        (positionAt(duration_).head<2>()-odom_.position.head<2>()).norm()<=.02&&
+      if(config_.max_jerk<=0.&&hasCollisionPrefix()&&config_.collision_prefix_standoff_m>0.) {
+        // Acceleration-only profiles: the same soft standoff target, as a
+        // target (not hard) cap; the slew limiter still shapes the stop.
+        const double standoff_cap=std::sqrt(config_.max_acceleration*planar_scale_*collisionPrefixStopRemaining());
+        if(world.norm()>standoff_cap)world*=standoff_cap/world.norm();
+      }
+      const bool at_local_end=collisionPrefixEndArc()-measured_arc_<=.02&&
+        (positionAt(collisionPrefixEndTime()).head<2>()-odom_.position.head<2>()).norm()<=.02&&
         cap<=config_.stationary_linear_threshold_mps;
+      // The smooth stop has reached the standoff: hold here (the same wait and
+      // the same entry rule as at the prefix end, whose braking cap must
+      // already be below the stationary threshold) until a replacement curve
+      // or a cleared verdict arrives.
+      const bool at_prefix_standoff=hasCollisionPrefix()&&config_.collision_prefix_standoff_m>0.&&
+        std::sqrt(config_.max_acceleration*planar_scale_*collisionPrefixStopRemaining())<=
+          config_.stationary_linear_threshold_mps&&
+        std::hypot(last_output_.forward,last_output_.lateral)<=config_.stationary_linear_threshold_mps;
+      if(hasCollisionPrefix()&&(at_local_end||at_prefix_standoff))
+        return holonomicLimited(Eigen::Vector2d::Zero(),0.,cap,config_.max_acceleration*planar_scale_,
+          dt,"collision_prefix_waiting_replan",true);
       if(local_endpoint_waiting_||at_local_end) {
         local_endpoint_waiting_=true;
         return holonomicLimited(Eigen::Vector2d::Zero(),0.,cap,config_.max_acceleration*planar_scale_,
@@ -1653,12 +1706,12 @@ public:
         large_heading?"heading_alignment":"tracking",false,curvature,body_tangent);
     }
     // Keep the legacy forward-only controller's compatibility semantics.
-    const double look_time = std::min(duration_, execution_time_ + config_.lookahead);
+    const double look_time = std::min(collisionPrefixEndTime(), execution_time_ + config_.lookahead);
     const Eigen::Vector3d desired = positionAt(look_time);
     const Eigen::Vector3d velocity = velocityAt(look_time);
     const Eigen::Vector2d look_error = desired.head<2>() - odom_.position.head<2>();
     const Eigen::Vector2d world = config_.kp_position * look_error +
-        (look_time < duration_ ? Eigen::Vector2d(velocity.head<2>()) : Eigen::Vector2d::Zero());
+        (look_time < collisionPrefixEndTime() ? Eigen::Vector2d(velocity.head<2>()) : Eigen::Vector2d::Zero());
     if (!world.allFinite() || !desired.allFinite()) {
       invalidateTrajectory("nonfinite_controller_output");return stop();
     }
@@ -1670,9 +1723,11 @@ public:
     out.frozen = std::abs(yaw_error) > config_.heading_threshold ||
                  pos_error.norm() > config_.position_freeze_distance;
     double forward = 0.0;
-    const double planar_speed_limit=std::min(config_.max_speed*planar_scale_,
+    double planar_speed_limit=std::min(config_.max_speed*planar_scale_,
       brakingEnvelopeAt(arcTable(),speedEnvelope(),measured_arc_,
         config_.max_acceleration*planar_scale_,planar_scale_));
+    if(hasCollisionPrefix())planar_speed_limit=std::min(planar_speed_limit,
+      std::sqrt(config_.max_acceleration*planar_scale_*collisionPrefixRemainingHorizontal()));
     const double planar_acceleration_limit=config_.max_acceleration*planar_scale_;
     if(braking_reentry_required_) {
       reason_="braking_envelope_reentry_required";return stop();
@@ -1688,12 +1743,13 @@ public:
       forward = std::clamp(std::cos(odom_.yaw) * world.x() + std::sin(odom_.yaw) * world.y(),
                            0.0, planar_speed_limit);
     }
-    if (local_endpoint_waiting_ || (look_time >= duration_ && look_error.norm() <= config_.goal_tolerance)) {
+    if (local_endpoint_waiting_ || (look_time >= collisionPrefixEndTime() && look_error.norm() <= config_.goal_tolerance)) {
       // A local endpoint is not task retirement. Preserve the applied curve
       // and measured progress while the next candidate is prepared. Native
       // must still validate its real connector/support and latest raw map;
       // only a matching writer ACK may replace this geometry.
-      local_endpoint_waiting_=true;reason_="local_segment_finished_waiting_replan";
+      if(!hasCollisionPrefix())local_endpoint_waiting_=true;
+      reason_=hasCollisionPrefix()?"collision_prefix_waiting_replan":"local_segment_finished_waiting_replan";
       Output waiting;waiting.reason=reason_;waiting.frozen=true;
       waiting.forward=std::max(0.,last_output_.forward-planar_acceleration_limit*dt);
       const double yaw_step=config_.max_yaw_acceleration*dt;
@@ -1753,6 +1809,7 @@ public:
   void cancel(const std::string &reason) {
     active_ = false;
     path_turn_intent_.reset();goal_turn_intent_.reset();
+    rear_turn_translation_.reset();
     stair_steering_history_.reset();stair_steering_scope_valid_=false;
     turn_phase_=TurnPhase::Following;turn_first_engaged_=false;resetTurnStationaryWindow();
     aligned_entry_curve_id_=-1;aligned_entry_stamp_=0.;
@@ -2019,6 +2076,7 @@ public:
     prepared_geometry_=incumbent.prepared_geometry_;curve_identity_=incumbent.curve_identity_;
     trajectory_received_=incumbent.trajectory_received_;trajectory_start_=incumbent.trajectory_start_;
     duration_=incumbent.duration_;trajectory_min_z_=incumbent.trajectory_min_z_;
+    collision_prefix_end_=incumbent.collision_prefix_end_;
     trajectory_max_z_=incumbent.trajectory_max_z_;planar_scale_=incumbent.planar_scale_;
     holonomic_heading_valid_=incumbent.holonomic_heading_valid_;holonomic_heading_=incumbent.holonomic_heading_;
     last_trajectory_id_=incumbent.last_trajectory_id_;execution_time_=incumbent.execution_time_;
@@ -2095,6 +2153,7 @@ public:
     yaw_conditioner_=current.yaw_conditioner_;
     last_steering_sample_=current.last_steering_sample_;
     path_turn_intent_=current.path_turn_intent_;goal_turn_intent_=current.goal_turn_intent_;
+    rear_turn_translation_=current.rear_turn_translation_;
     stair_steering_history_=current.stair_steering_history_;
     stair_steering_identity_=current.stair_steering_identity_;
     stair_steering_model_hash_=current.stair_steering_model_hash_;
@@ -2136,10 +2195,37 @@ public:
   double progressTime() const { return execution_time_; }
   double progressArc() const { return measured_arc_; }
   double committedArc() const { return committed_arc_; }
-  bool remainingProofCovers(double from,double measured,double arc,double to,double duration,double reverse) const {
+  // Only LocalFollower's exact-curve, ordered SCAN verdict sets this bound.
+  // It changes no spline, task, source time or velocity/acceleration history.
+  // Restoring a complete verdict removes the bound without a restart latch.
+  bool setCollisionPrefix(std::optional<double> end) {
+    if(end&&(!active_||!trajectory_||!finite(*end)||*end<0.||*end>=duration_))return false;
+    collision_prefix_end_=end;return true;
+  }
+  bool hasCollisionPrefix() const {return trajectory_&&collision_prefix_end_.has_value();}
+  double collisionPrefixEndTime() const {return hasCollisionPrefix()?*collision_prefix_end_:duration_;}
+  double collisionPrefixEndArc() const {
+    return prepared_geometry_?PreparedGeometry::metricAt(timeTable(),arcTable(),collisionPrefixEndTime()):0.;
+  }
+  double collisionPrefixEndHorizontal() const {
+    return prepared_geometry_?prepared_geometry_->horizontalAt(collisionPrefixEndArc()):0.;
+  }
+  double collisionPrefixRemainingHorizontal() const {
+    return prepared_geometry_?std::max(0.,collisionPrefixEndHorizontal()-
+      prepared_geometry_->horizontalAt(measured_arc_)):0.;
+  }
+  // Where the smooth stop aims: the prefix end less the configured standoff
+  // (only on a blocked-ahead prefix; an ordinary curve end is unchanged).
+  double collisionPrefixStopRemaining() const {
+    const double remaining=collisionPrefixRemainingHorizontal();
+    return hasCollisionPrefix()?std::max(0.,remaining-config_.collision_prefix_standoff_m):remaining;
+  }
+  bool remainingProofCovers(double from,double measured,double arc,double to,double duration,double reverse,
+      bool finite_prefix=false) const {
     if(!active_||!trajectory_||timeTable().size()<2||!finite(from)||!finite(measured)||!finite(arc)||
        !finite(to)||!finite(duration)||!finite(reverse)||from<0.||from>measured||measured>to||
-       std::abs(duration-duration_)>1e-6||std::abs(to-duration_)>1e-6||reverse<.15||reverse>.15+1e-9||
+       std::abs(duration-duration_)>1e-6||
+       (finite_prefix?(to>=duration_||to<=from):std::abs(to-duration_)>1e-6)||reverse<.15||reverse>.15+1e-9||
        execution_time_<from-1e-6||execution_time_>to+1e-6)return false;
     const auto arcAt=[&](double t) {
       const auto it=std::lower_bound(timeTable().begin(),timeTable().end(),t);
@@ -2189,7 +2275,7 @@ private:
     const double preview=std::clamp(std::max(odom_.planar_speed,last_output_.forward)*config_.lookahead,
       config_.min_lookahead_distance_m,config_.max_lookahead_distance_m);
     const double horizontal=prepared_geometry_->horizontalAt(measured_arc_);
-    const double preview_arc=prepared_geometry_->arcAtHorizontal(horizontal+preview);
+    const double preview_arc=std::min(collisionPrefixEndArc(),prepared_geometry_->arcAtHorizontal(horizontal+preview));
     const double preview_time=timeAtArc(preview_arc);
     const Eigen::Vector2d preview_position=positionAt(preview_time).head<2>();
     SteeringPreviewSample steering_sample{true,last_trajectory_id_,odom_.source_stamp_ns,
@@ -2228,10 +2314,11 @@ private:
         prepared_geometry_->stair_flights,horizontal,body_length,positionAt(execution_time_));
       const auto stair=stairSteeringPreview(prepared_geometry_->stair_flights,horizontal,
         preview,body_length,preceding_exit_distance);
-      const auto point=positionAt(timeAtArc(prepared_geometry_->arcAtHorizontal(stair.horizontal)));
+      const double stair_arc=std::min(collisionPrefixEndArc(),prepared_geometry_->arcAtHorizontal(stair.horizontal));
+      const auto point=positionAt(timeAtArc(stair_arc));
       const Eigen::Vector2d ahead=point.head<2>()-positionAt(execution_time_).head<2>();
       if(stair.weight>0.&&ahead.norm()>1e-6) {
-        steering_sample.preview_arc=prepared_geometry_->arcAtHorizontal(stair.horizontal);
+        steering_sample.preview_arc=stair_arc;
         steering_sample.preview_time=timeAtArc(steering_sample.preview_arc);
         steering_sample.target=point.head<2>();
         const double path_yaw=std::atan2(tangent.y(),tangent.x());
@@ -2275,6 +2362,15 @@ private:
     else path_turn_intent_.reset();
     unconstrained.yaw_feedback=config_.kp_yaw*softTrackingError(
       unconstrained.heading_error,config_.steering_error_scale_rad);
+    // A rear-target turn retains its translation intent across ordinary curve
+    // replacements and proof pauses. The turn-side policy still releases in
+    // the front hemisphere, matching Native's shortest entry sweep there.
+    // Normal following is byte-for-byte the original law when this weight is
+    // one; both translation and its curvature term fade together otherwise.
+    const double rear_weight=rear_turn_translation_.weight(
+      unconstrained.path_heading-odom_.yaw,unconstrained.heading_error,config_.heading_threshold);
+    unconstrained.forward*=rear_weight;
+    unconstrained.heading_weight*=rear_weight;
     // Use the same acquired odometry as projection/feedback. SDK input
     // percentage is not a physical speed calibration; no new source clock,
     // response model, or second output filter is introduced here.
@@ -2297,14 +2393,15 @@ private:
     control_diagnostic_.forward_target=target.forward;
     control_diagnostic_.measured_forward=unconstrained.measured_forward;
     if(target.forward==0.&&control_diagnostic_.zero_target_cause.empty())
-      control_diagnostic_.zero_target_cause=target.heading_weight<=1e-9?"heading_feasibility":
+      control_diagnostic_.zero_target_cause=rear_turn_translation_.active()&&rear_weight==0.?
+        "rear_target_turn":target.heading_weight<=1e-9?"heading_feasibility":
         "nonpositive_forward_after_velocity_feedback";
     const double previous_yaw_command=last_output_.yaw_rate;
     auto out=holonomicLimited({target.forward,0.},0.,cap,config_.max_acceleration*planar_scale_,dt,
       "tracking_forward",false,0.,Eigen::Vector2d::Zero(),false);
     if(out.reason!="tracking_forward")return out;
-    // Same continuous law at every tick, including curve replacement. The
-    // sole conditioner preserves its state; no correction/settling latch.
+    // The sole conditioner preserves its state, including curve replacement
+    // and rear-turn entry/exit; no separate correction/settling output filter.
     const double yaw_target=target.yawAtForward(out.forward);
     // Passive inputs and exact components of THIS command, not a second
     // steering law. Retain the preceding control sample with its own original
@@ -2321,7 +2418,8 @@ private:
     control_diagnostic_.steering_yaw_feedforward=target.curvatureYawAtSpeed(steering_speed);
     control_diagnostic_.steering_yaw_feedback=target.correction_scale*target.yaw_feedback;
     control_diagnostic_.steering_yaw_damping=-target.correction_scale*target.yaw_damping*target.measured_yaw_rate;
-    control_diagnostic_.steering_phase="continuous_path_tracking";
+    control_diagnostic_.steering_phase=rear_turn_translation_.active()?
+      (rear_weight==0.?"rear_target_turn":"rear_target_blend"):"continuous_path_tracking";
     control_diagnostic_.yaw_target=yaw_target;
     out.yaw_rate=limitedYaw(yaw_target,previous_yaw_command,dt);
     if(yaw_target==0.&&out.yaw_rate!=0.)out.reason="tracking_forward_yaw_coasting";
@@ -2333,7 +2431,7 @@ private:
     return trajectory_&&prepared_geometry_&&arcTable().back()-measured_arc_<=.02;
   }
   bool isFinalCurveEndpoint()const {
-    return trajectory_&&prepared_geometry_&&(positionAt(duration_)-task_.goal).norm()<=config_.join_limit;
+    return !hasCollisionPrefix()&&trajectory_&&prepared_geometry_&&(positionAt(duration_)-task_.goal).norm()<=config_.join_limit;
   }
   Output finalEndpointCapture(double dt,const std::string& reason,bool frozen) {
     // This is the CURRENT immutable curve endpoint, not an arbitrary task
@@ -2594,6 +2692,7 @@ private:
   bool floor_anchor_valid_{false};
   bool holonomic_heading_valid_{false};
   RearTurnIntent path_turn_intent_,goal_turn_intent_;
+  RearTurnTranslation rear_turn_translation_;
   StairSteeringHistory stair_steering_history_;
   ControlIdentity stair_steering_identity_;
   std::string stair_steering_model_hash_;
@@ -2606,6 +2705,7 @@ private:
   std::int64_t last_odom_source_ns_{0};
   std::uint64_t source_order_epoch_{0};
   double trajectory_start_{0.0}, duration_{0.0}, execution_time_{0.0};
+  std::optional<double> collision_prefix_end_;
   double planar_scale_{1.};
 
   enum class TurnPhase {Following,Decelerating,Aligning,WaitingEntry};

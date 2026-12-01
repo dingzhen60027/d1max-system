@@ -23,10 +23,10 @@ pct:
     inflation: 0.10
 source_record_cleanup:
   schema: d1max.reviewed_source_record_cleanup/v1
-  manifest_path: /home/dndx/d1max_nav_ws/maps/processed/sc_pgo_20260923_multifloor_conditioned_v1/manifest.json
+  manifest_path: /home/dndx/d1max/nav_ws/maps/processed/sc_pgo_20260923_multifloor_conditioned_v1/manifest.json
   manifest_sha256: 8cf644db3756f76bf1331469118663dc6f85a1d62d380565f419f036711d794b
   evidence_sha256: 9e5042ad916314d0d13c8ef5eb34f96428aaf975496faa4ad6b4c732fca8bf09
   maximum_removed_fraction: 0.05
 route_template:
-  path: /home/dndx/d1max_nav_ws/experiments/navigation_runtime/map/source_identity_floor1_res015_candidate/route.yaml
+  path: /home/dndx/d1max/nav_ws/experiments/navigation_runtime/map/source_identity_floor1_res015_candidate/route.yaml
   sha256: 71fc59f44ac6c1774c565e97c04af6b2c99761b37e833558fa3ca1c526393909

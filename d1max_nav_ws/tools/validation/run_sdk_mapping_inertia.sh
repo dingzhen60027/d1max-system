@@ -2,7 +2,7 @@
 # Pure C++ only. No ROS initialization, shared vendor SDK, service or deployment.
 set -euo pipefail
 task_repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-task_sdk_source="${D1MAX_SDK_SOURCE:-/home/dndx/智元四足机器人D1 Max二次开发文档资料包v0.1.0/d1max_ros2/sdk_bridge_ws/src/d1max_sdk_bridge/src}"
+task_sdk_source="${D1MAX_SDK_SOURCE:-/home/dndx/d1max/platform/d1max_ros2/sdk_bridge_ws/src/d1max_sdk_bridge/src}"
 if [[ $# -gt 1 ]]; then
   printf 'Usage: bash %s [output_directory]\n' "${BASH_SOURCE[0]}" >&2
   exit 2

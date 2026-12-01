@@ -46,6 +46,23 @@ class NavigationLimits:
     max_angular_rate: float = 5.0
     reset_timeout: float = 2.0
     warmup_sec: float = 0.15
+    # Private-EKF recovery under the SAME verified seed. The faulting sample
+    # still fails closed at once. The filter is rebuilt from the verified map
+    # contract (the same SetPose path a new seed uses) only after the filter
+    # has been unusable this long AND the matcher has re-verified a stable
+    # map->odom alignment over the heal window. Rebuilds are rate limited.
+    filter_heal_after: float = 1.0
+    filter_heal_window: float = 1.0
+    filter_heal_interval: float = 3.0
+
+
+# Consistency faults of the private EKF output. They no longer latch until a
+# reseed: the filter is rebuilt once the verified inputs are stable again.
+SELF_HEALING_FILTER_FAULTS = frozenset(
+    ("global_alignment_error", "global_correction_jump", "global_correction_diverged")
+)
+# Verified map corrections needed inside the heal window before a rebuild.
+FILTER_HEAL_CONFIRMATIONS = 3
 
 
 class NavigationState:
@@ -75,6 +92,11 @@ class NavigationState:
             or limits.max_local_residual > limits.max_map_error
             or limits.max_local_angle > limits.max_map_angle
             or limits.reset_timeout > 5.0
+            or limits.filter_heal_after < limits.alignment_hold_timeout
+            or limits.filter_heal_after > 10.0
+            or not 0.2 <= limits.filter_heal_window <= 5.0
+            or limits.filter_heal_interval < limits.reset_timeout
+            or limits.filter_heal_interval > 60.0
         ):
             raise ValueError("unbounded navigation settings")
         self.limits = limits
@@ -111,6 +133,12 @@ class NavigationState:
         self.local_transition_sequence = 0
         self.local_rejected_samples = 0
         self.local_rejection_reason = ""
+        # Verified map corrections of the CURRENT key: (stamp, receipt, anchor).
+        self.contract_history = deque(maxlen=64)
+        self.filter_fault_at = 0.0
+        self.heal_count = 0
+        self.last_heal_at = -math.inf
+        self.last_heal = {}
 
     def record_local_transition(self, previous, measured, now, reason, accepted):
         """Bounded admission evidence, never a measurement or renewed lease."""
@@ -206,6 +234,8 @@ class NavigationState:
             self.local_residual = self.map_residual = (0.0, 0.0)
             self.local_transition = {}
             self.local_rejection_reason = ""
+            self.contract_history.clear()
+            self.filter_fault_at = 0.0
         previous_local_valid = self.local_valid
         # No new estimate is possible while waiting for the next real IMU or
         # scan-end posterior. These non-fault statuses do not revoke a previous
@@ -360,6 +390,11 @@ class NavigationState:
             self.last_output_key = None
             self.alignment_target = None
             self.alignment_barrier = now
+            self.contract_history.clear()
+        if valid and (not self.contract_history or result["stamp"] > self.contract_history[-1][0]):
+            # Each distinct verified correction once; a re-publication of the
+            # same matcher result is not new evidence of a stable alignment.
+            self.contract_history.append((result["stamp"], arrival, result["anchor"]))
         return True
 
     def map_ready(self, now):
@@ -379,6 +414,47 @@ class NavigationState:
             else None
         )
 
+    def heal_reason(self, now):
+        """Why the private EKF output is unusable under an unchanged key, if it is."""
+        if self.filter_fault in SELF_HEALING_FILTER_FAULTS:
+            return self.filter_fault
+        if (self.filter_fault or not self.reset_ack_at or self.filter_key is None
+                or self.filter_key != self.key()):
+            return ""
+        # No admitted EKF sample for a whole heal period after the last reset
+        # acknowledgement: stalled, rejected or non-finite private filter.
+        last = max(self.filtered[-1][0] if self.filtered else 0.0, self.reset_ack_at)
+        return "filter_stale" if now - last >= self.limits.filter_heal_after else ""
+
+    def stable_alignment(self, since, now):
+        """At least N fresh verified corrections after `since` that agree."""
+        recent = [entry for entry in self.contract_history
+                  if entry[0] > since and fresh(entry[0], now, self.limits.filter_heal_window)]
+        if len(recent) < FILTER_HEAL_CONFIRMATIONS:
+            return False
+        latest = recent[-1][2]
+        for _, _, anchor in recent[:-1]:
+            delta = pose_innovation(anchor, latest)
+            if (math.hypot(delta.translation_xy, delta.translation_z) > self.limits.max_correction_step
+                    or delta.rotation > self.limits.max_correction_angle):
+                return False
+        return True
+
+    def heal_ready(self, now):
+        reason = self.heal_reason(now)
+        if not reason or now - self.last_heal_at < self.limits.filter_heal_interval:
+            return ""
+        if reason in SELF_HEALING_FILTER_FAULTS:
+            # The faulting correction itself is never evidence for its repair.
+            since = self.filter_fault_at
+            if now - since < self.limits.filter_heal_after:
+                return ""
+        else:
+            since = max(self.filtered[-1][0] if self.filtered else 0.0, self.reset_ack_at)
+        if self.map_soft_unavailable or not self.stable_alignment(since, now):
+            return ""
+        return reason
+
     def begin_reset(self, now):
         if (
             not self.local_ready(now)
@@ -387,18 +463,44 @@ class NavigationState:
         ):
             return None
         key = self.key()
+        heal = ""
         if key == self.filter_key:
-            return None
+            heal = self.heal_ready(now)
+            if not heal:
+                return None
+        target = compose(self.map_contract["anchor"], self.raw_local.pose)
+        continuity = step = None
+        if heal and self.last_global is not None and self.last_local is not None:
+            # Rebuilding the PRIVATE filter is not a robot jump. Keep blending
+            # from the last real output (propagated by measured local motion)
+            # only when the verified target is well inside divergence bounds;
+            # otherwise the verified target is adopted like any new seed.
+            held = compose(self.last_global, compose(inverse(self.last_local), self.local[-1].pose))
+            delta = pose_innovation(target, held)
+            step = (math.hypot(delta.translation_xy, delta.translation_z), delta.rotation)
+            if step[0] <= 0.5*self.limits.max_map_error and step[1] <= 0.5*self.limits.max_map_angle:
+                continuity = (self.last_global, self.last_local)
         self.filter_fault = ""
         self.filter_key = key
         self.reset_stamp = self.local[-1].stamp
         self.reset_ack_at = 0.0
         self.filtered.clear()
         self.last_global = self.last_local = None
+        if continuity is not None:
+            self.last_global, self.last_local = continuity
         self.alignment_target = None
         self.map_residual = (0.0, 0.0)
         self.last_output_key = None
-        return key, self.reset_stamp, compose(self.map_contract["anchor"], self.raw_local.pose)
+        if heal:
+            self.heal_count += 1
+            self.last_heal_at = now
+            self.last_heal = dict(
+                at=now, reason=heal, count=self.heal_count,
+                continuity=("blended" if continuity is not None
+                            else "step" if step is not None else "no_prior_output"),
+                step_m=round(step[0], 4) if step else None,
+                step_rad=round(step[1], 4) if step else None)
+        return key, self.reset_stamp, target
 
     def reset_ack(self, key, stamp, now):
         if key != self.filter_key or stamp != self.reset_stamp or key != self.key():
@@ -537,6 +639,7 @@ class NavigationState:
             or error.rotation > self.limits.max_map_angle
         ):
             self.filter_fault = "global_alignment_error"
+            self.filter_fault_at = now
             self.last_output_key = None
             return self.filter_fault
         if self.alignment_target is not None:
@@ -550,6 +653,7 @@ class NavigationState:
                 or correction.rotation > self.limits.max_correction_angle
             ):
                 self.filter_fault = "global_correction_jump"
+                self.filter_fault_at = now
                 self.last_output_key = None
                 return self.filter_fault
         self.alignment_target = (stamp, compose(pose, inverse(local.pose)), pc)
@@ -583,6 +687,7 @@ class NavigationState:
             if (self.map_residual[0] > self.limits.max_map_error
                     or self.map_residual[1] > self.limits.max_map_angle):
                 self.filter_fault = self.reason = "global_correction_diverged"
+                self.filter_fault_at = now
                 self.last_output_key = None
                 self.output_attempt_reason = self.reason
                 return None

@@ -7,6 +7,7 @@ from pathlib import Path
 import time
 import uuid
 from copy import deepcopy
+from dataclasses import replace
 import numpy as np
 import yaml
 
@@ -34,7 +35,7 @@ from .live_diagnostics import diagnostics, body_identity, body_visual_state
 from .live_goal_editor import goal_position
 from .live_goal_selection import LiveGoalSelection
 from .live_view_reload import preview_reload_session
-from .bt_presentation import awaiting_goal_owner, tree_presentation
+from .bt_presentation import awaiting_goal_owner, navigation_result_presentation, tree_presentation
 
 
 BODY_AXIS_LENGTH_M = .9
@@ -71,7 +72,11 @@ def body_outline_bounds(session):
         return None
 
 
-def body_axes_marker(body, lifetime_sec, outline=None):
+# Wireframe colour of a body drawn from odometry + the last held map alignment.
+HELD_ALIGNMENT_OUTLINE_RGB = (1., .65, 0.)
+
+
+def body_axes_marker(body, lifetime_sec, outline=None, outline_rgb=(1., 1., 1.)):
     """One measured-pose marker holds RGB axes and an optional wireframe body."""
     marker = Marker()
     marker.header = body.header
@@ -98,7 +103,8 @@ def body_axes_marker(body, lifetime_sec, outline=None):
                 if index < end:
                     marker.points.extend(Point(x=p[0], y=p[1], z=p[2])
                                          for p in (start, corners[end]))
-                    marker.colors.extend(ColorRGBA(r=1., g=1., b=1., a=1.) for _ in range(2))
+                    marker.colors.extend(ColorRGBA(r=outline_rgb[0], g=outline_rgb[1],
+                                                   b=outline_rgb[2], a=1.) for _ in range(2))
     # The caller supplies only the unexpired part of the original source lease.
     marker.lifetime = Duration(seconds=max(1e-9, lifetime_sec)).to_msg()
     return marker
@@ -120,7 +126,8 @@ class LiveView(Node):
         self.committed_route_view = None
         if self.single_floor:
             from .pose_continuity_view import PoseContinuityView
-            self.pose_continuity_view=PoseContinuityView(self.session['id'],self.session['version_id'])
+            self.pose_continuity_view=PoseContinuityView(self.session['id'],self.session['version_id'],
+                map_frame=self.session['frame_id'])
             from .typed_view_state import TypedViewState
             from .committed_route_view import CommittedRouteView, session_route_provenance
             self.typed_view = TypedViewState(self.session['id'], self.session['version_id'])
@@ -155,6 +162,7 @@ class LiveView(Node):
         self.goal_request_active = False
         self.goal_submission_signature = None
         self.goal_request_task_id = None
+        self.goal_request_result = None
         self.goal_request_deadline = 0.
         self.execute_binding = None
         self.execute_request_id = None
@@ -430,6 +438,7 @@ class LiveView(Node):
         marker.ns, marker.id = 'measured_body', 0
         stamp = (self.body.header.stamp.sec + self.body.header.stamp.nanosec * 1e-9) if self.body else 0.
         display_body=self.body
+        outline_rgb=(1., 1., 1.)
         if getattr(self, 'single_floor', False):
             ttl = self.typed_view.lease(now_ns=self.get_clock().now().nanoseconds, monotonic=now)
             visual = dict(visible=ttl > 0., lifetime_sec=ttl)
@@ -448,6 +457,8 @@ class LiveView(Node):
                     p,q=display_body.pose.pose.position,display_body.pose.pose.orientation
                     p.x,p.y,p.z=value['position'];q.x,q.y,q.z,q.w=value['orientation']
                     visual=dict(visible=True,lifetime_sec=lease)
+                    if value.get('quality')=='map_alignment_held':
+                        outline_rgb=HELD_ALIGNMENT_OUTLINE_RGB
         else:
             visual = body_visual_state(self.last_state, session_id=self.session['id'], now=wall,
                 body_stamp=stamp, body_receipt_age=now-self.body_received,
@@ -456,7 +467,7 @@ class LiveView(Node):
         marker.action = Marker.ADD if display_body is not None and visual['visible'] else Marker.DELETE
         if marker.action == Marker.ADD:
             marker = body_axes_marker(display_body, visual['lifetime_sec'],
-                                      getattr(self, 'body_outline', None))
+                                      getattr(self, 'body_outline', None), outline_rgb)
         if not self.retired_body_caption:
             # Retire the old caption before the first axes update, never after
             # every ADD: a depth-one RViz subscriber can drop the useful marker
@@ -818,6 +829,7 @@ class LiveView(Node):
         sequence = self.goal_request_sequence
         self.goal_submission_signature = signature
         self.goal_request_task_id = None
+        self.goal_request_result = None
         self.goal_request_pending = True
         self.goal_request_active = True
         self.goal_request_deadline = time.monotonic()+5.
@@ -856,9 +868,22 @@ class LiveView(Node):
                 self.reason = (('导航目标已接收' if request_execution else '目标已接收，等待路线预览')
                                if handle.accepted else '目标被任务管理器拒绝')
                 if handle.accepted:
-                    def completed(_):
-                        if sequence == self.goal_request_sequence:
-                            self.goal_request_active = False
+                    def completed(result_future):
+                        if sequence != self.goal_request_sequence:
+                            return
+                        self.goal_request_active = False
+                        try:
+                            response = result_future.result()
+                            shown = navigation_result_presentation(
+                                getattr(response, 'status', None), getattr(response, 'result', None))
+                            self.goal_request_result = dict(shown, sequence=sequence,
+                                task_id=self.goal_request_task_id or '')
+                            self.reason = shown['label']
+                        except Exception as error:
+                            self.goal_request_result = dict(outcome='unknown', sequence=sequence,
+                                task_id=self.goal_request_task_id or '',
+                                reason='result_transport_error:'+type(error).__name__)
+                            self.reason = '任务结果接收异常'
                     handle.get_result_async().add_done_callback(completed)
             except Exception as error:
                 if sequence == self.goal_request_sequence:
@@ -931,6 +956,7 @@ class LiveView(Node):
         self.goal_request_pending = False
         self.goal_request_active = False
         self.goal_submission_signature = self.goal_request_task_id = None
+        self.goal_request_result = None
         self.execute_sequence = getattr(self, 'execute_sequence', 0)+1
         self.execute_pending = False
         self.cancel_pub.publish(Empty())
@@ -987,6 +1013,12 @@ class LiveView(Node):
         if getattr(self, 'single_floor', False):
             typed = self.typed_view.display_context(now_ns=self.get_clock().now().nanoseconds,
                                                    monotonic=now)
+            continuity = getattr(self, 'pose_continuity_view', None)
+            if not typed.ready and continuity is not None:
+                held = continuity.held(identity=typed.identity,
+                    now_ns=self.get_clock().now().nanoseconds, monotonic=now)
+                if held is not None:
+                    typed = replace(typed, held=held)
             transaction = getattr(self, 'initial_pose_transaction', None)
             if transaction is not None:
                 sample = self.typed_view.state
@@ -1045,6 +1077,7 @@ class LiveView(Node):
                 'initial_pose_feedback': initial_feedback,
                 'scan_status': scan_state, 'global_status': global_state,
                 'behavior_tree': report['behavior_tree']}
+            snapshot['goal_result'] = getattr(self, 'goal_request_result', None)
             try:
                 target = self.directory / 'view_status.tmp'
                 target.write_text(json.dumps(snapshot, ensure_ascii=False))

@@ -292,8 +292,8 @@ and static scenes do not validate live dynamic obstacles, tracking or hardware.
 Start one LIO backend first, then run one of:
 
 ```bash
-/home/dndx/d1max_nav_ws/scripts/planning/start_scan_planner.sh faster_lio
-/home/dndx/d1max_nav_ws/scripts/planning/start_scan_planner.sh fastlio2
+/home/dndx/d1max/nav_ws/scripts/planning/start_scan_planner.sh faster_lio
+/home/dndx/d1max/nav_ws/scripts/planning/start_scan_planner.sh fastlio2
 ```
 
 For non-default Faster-LIO topic remaps:

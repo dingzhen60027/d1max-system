@@ -285,3 +285,52 @@ def test_navigation_callback_does_not_consume_uncommitted_snapshot(monkeypatch):
     node.committed_route_view = CommittedRouteView('session', 'map')
     LiveView.on_route_snapshot(node, message.snapshot)
     assert node.committed_route_view.displayed_path() is None
+
+
+def held_alignment(clock, *, age=12.):
+    t = round(clock.source*1e9)
+    return String(data=json.dumps(dict(schema=1, sequence=1, session_id='session', map_version_id='map',
+        localization_epoch=1, localization_seed_id='seed', frame_id='d1max_loc_map',
+        body_frame='d1max_loc_base_link', available=True, motion_usable=False,
+        quality='map_alignment_held', reason='paired_map_output_paused_display_uses_held_alignment',
+        hold_reason='global_correction_jump', hold_age_sec=age,
+        estimate_stamp_ns=t, posterior_stamp_ns=t-100_000_000, imu_stamp_ns=t-10_000_000,
+        valid_until_ns=t+80_000_000, position=[1., 0., .55], orientation=[0., 0., 0., 1.],
+        pose_covariance=[.1 if i % 7 == 0 else 0. for i in range(36)])))
+
+
+def test_paused_map_output_reports_held_alignment_not_waiting(monkeypatch):
+    # Field 2026-11-23: RViz said "waiting for localization" while the robot
+    # kept following on odometry with the last map alignment.
+    node, clock, owner, _, reports = fixture(monkeypatch)
+    original = render(node, clock, owner, reports)['stages']['global']
+    clock.source += .5
+    clock.mono += .5
+    LiveView.on_pose_continuity(node, held_alignment(clock))
+    result = render(node, clock, owner, reports)
+    loc = result['stages']['localization']
+    assert loc['label'] == '地图对齐保持 · 里程计' and loc['tone'] == 'warning'
+    assert '12 s' in loc['detail'] and 'global_correction_jump' in loc['detail']
+    assert result['localization_degraded'] is True
+    assert result['stages']['global'] == original
+    assert result['motion_enabled'] is False and not result['navigation_admission']['ready']
+    assert not node.typed_view.display_context(now_ns=round(clock.source*1e9), monotonic=clock.mono).ready
+
+
+def test_held_alignment_keeps_the_body_visible_in_amber(monkeypatch):
+    node, clock, _, _, _ = fixture(monkeypatch)
+    published = []
+    node.body_marker = SimpleNamespace(publish=published.append)
+    node.body_outline = ((-.465, -.15, -.25), (.465, .15, .25))
+    node.retired_body_caption = True
+    clock.source += .5
+    clock.mono += .5
+    LiveView.publish_body(node)
+    assert published[-1].action == live_view.Marker.DELETE
+    LiveView.on_pose_continuity(node, held_alignment(clock))
+    LiveView.publish_body(node)
+    marker = published[-1]
+    assert marker.action == live_view.Marker.ADD and marker.pose.position.x == 1.
+    outline = marker.colors[6:]
+    assert outline and all((c.r, c.g, c.b) == pytest.approx(live_view.HELD_ALIGNMENT_OUTLINE_RGB)
+                           for c in outline)

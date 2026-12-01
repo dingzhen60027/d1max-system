@@ -10,7 +10,8 @@ struct ExecutionValidatorTestAccess {
       const ew::ExecutionVersion& version,const SplineHeadingContract& heading,std::int64_t now) {
     ExecutionValidator::Job job;job.spline=spline;job.version=version;job.heading=heading;
     job.support=ew::SupportReference{};job.support->verified=true;job.support->version=version;
-    job.proof=ew::TrajectoryValidation{};job.proof->valid=true;job.proof->valid_until=rclcpp::Time(now+250000000LL);
+    job.proof=ew::TrajectoryValidation{};job.proof->valid=true;
+    job.proof->valid_until=rclcpp::Time(0);job.proof->check_end=rclcpp::Time(now);
     ledger.active_=job;ledger.task_domain_=version;ledger.task_closed_=false;
     ledger.latest_permit_=ew::ExecutionPermit{};ledger.latest_permit_->version=version;
   }

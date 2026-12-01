@@ -285,4 +285,41 @@ inline std::string terminalPhase(bool success, bool cancellation_requested, bool
   return cancellation_requested ? "canceled" : "failed";
 }
 
+// A server-side operator takeover cancels the navigation task without a ROS
+// CancelGoal request. Its legal Action terminal is ABORTED (not CANCELED), but
+// that transport detail is not an algorithm failure. Keep both facts explicit.
+// Retirement/stop faults still take precedence over an intentional cancel.
+struct PublicResultSummary {
+  PublicCompletion action{PublicCompletion::None};
+  std::string outcome;
+};
+inline bool intentionalTaskCancellation(const std::string& reason) {
+  // engine.cancel() also retires failed work (dependency loss/exceptions).
+  // The retirement mechanism alone is not evidence of an operator cancel.
+  return reason=="sdk_manual_takeover" || reason=="user_cancelled" ||
+    reason=="action_cancelled" || reason=="superseded_by_new_task" ||
+    reason=="sdk_software_emergency_stop" || reason=="navigator_shutdown" ||
+    reason=="owned_supervisor_shutdown" || reason=="lifecycle_transition_requested" ||
+    reason=="lifecycle_deactivated" || reason=="lifecycle_shutdown" ||
+    (reason.rfind("validated_initial_pose_requested:",0)==0 &&
+     reason.size()>std::string("validated_initial_pose_requested:").size());
+}
+inline PublicResultSummary publicResultSummary(bool finished, bool worker_pending,
+    bool quarantined, bool worker_error, bool success, bool intentional_cancel,
+    bool action_canceling) {
+  const auto action = publicCompletion(finished, worker_pending, quarantined,
+    worker_error, success, action_canceling);
+  return {action, action == PublicCompletion::None ? std::string{} :
+    terminalPhase(action == PublicCompletion::Succeeded, intentional_cancel || action_canceling,
+      quarantined || worker_error)};
+}
+inline const char* publicActionStatus(PublicCompletion completion) {
+  switch (completion) {
+    case PublicCompletion::Succeeded: return "succeeded";
+    case PublicCompletion::Canceled: return "canceled";
+    case PublicCompletion::Aborted: return "aborted";
+    default: return "pending";
+  }
+}
+
 }  // namespace d1max_navigation_bt

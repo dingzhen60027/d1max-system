@@ -55,6 +55,11 @@ struct BsplineOptimizerTestAccess {
     optimizer.max_vel_=1.;optimizer.max_acc_=1.;optimizer.setEnvironment(map);
     optimizer.a_star_=std::make_shared<AStar>();optimizer.a_star_->initGridMap(map,{80,40,32});
   }
+  static ControlPoints& reboundControls(BsplineOptimizer &optimizer) { return optimizer.cps_; }
+  static bool assignSegment(BsplineOptimizer &optimizer, const std::vector<Eigen::Vector3d>& path,
+                            std::pair<int, int> segment, std::pair<int, int> coverage) {
+    return optimizer.assignReboundDirections(path, segment, coverage);
+  }
   static void searchFailure(BsplineOptimizer &optimizer,ASTAR_RET result) {
     optimizer.recordSearchFailure(result);
   }
@@ -104,6 +109,53 @@ Eigen::MatrixXd straightOptimizerControls() {
   for(int i=0;i<controls.cols();++i)controls(0,i)=i*.3;
   controls.row(2).setConstant(.55);return controls;
 }
+}
+
+TEST(OptimizerBudget, DegenerateAndMissingCrossingsInheritOnlyAnActualReboundDirection) {
+  using Access = scan_planner::BsplineOptimizerTestAccess;
+  scan_planner::BsplineOptimizer optimizer;
+  Access::setup(optimizer, GridMapTestAccess::productionBox());
+  auto& controls = Access::reboundControls(optimizer);
+  controls.resize(8);
+  controls.points = straightOptimizerControls();
+  // Only control 2 has a non-zero intersection offset. At control 3 it is
+  // exactly zero. Control 4 and 5 have no intersection with this A* path.
+  const std::vector<Eigen::Vector3d> path{
+      {.3, .2, .55}, {.6, .2, .55}, {.9, 0., .55}};
+  ASSERT_TRUE(Access::assignSegment(optimizer, path, {1, 6}, {0, 7}));
+  for (int j = 0; j < controls.size; ++j) {
+    ASSERT_EQ(controls.base_point[j].size(), 1u);
+    ASSERT_EQ(controls.direction[j].size(), 1u);
+    EXPECT_TRUE(controls.base_point[j][0].isApprox(controls.base_point[2][0]));
+    EXPECT_TRUE(controls.direction[j][0].isApprox(Eigen::Vector3d::UnitY()));
+    EXPECT_EQ(controls.flag_temp[j], j == 2);
+  }
+
+  // A later all-degenerate pass cannot claim or copy a previous pass's seeds.
+  const std::vector<Eigen::Vector3d> along_controls{{.0, 0., .55}, {2.1, 0., .55}};
+  EXPECT_FALSE(Access::assignSegment(optimizer, along_controls, {1, 6}, {0, 7}));
+  for (int j = 0; j < controls.size; ++j) {
+    EXPECT_FALSE(controls.flag_temp[j]);
+    EXPECT_EQ(controls.base_point[j].size(), 1u);
+    EXPECT_EQ(controls.direction[j].size(), 1u);
+  }
+}
+
+TEST(OptimizerBudget, OneEdgeDetourPropagatesOnlyAnOffsetMidpoint) {
+  using Access = scan_planner::BsplineOptimizerTestAccess;
+  scan_planner::BsplineOptimizer optimizer;
+  Access::setup(optimizer, GridMapTestAccess::productionBox());
+  auto& controls = Access::reboundControls(optimizer);
+  controls.resize(8);
+  controls.points = straightOptimizerControls();
+  EXPECT_FALSE(Access::assignSegment(optimizer, {{.3, 0., .55}, {.9, 0., .55}}, {1, 2}, {1, 2}));
+  ASSERT_TRUE(Access::assignSegment(optimizer, {{.3, -.2, .55}, {.9, -.2, .55}}, {1, 2}, {1, 2}));
+  for (int j : {1, 2}) {
+    ASSERT_EQ(controls.base_point[j].size(), 1u);
+    ASSERT_EQ(controls.direction[j].size(), 1u);
+    EXPECT_TRUE(controls.base_point[j][0].isApprox(controls.points.col(1)));
+    EXPECT_TRUE(controls.direction[j][0].isApprox(-Eigen::Vector3d::UnitY()));
+  }
 }
 
 TEST(OptimizerBudget, CancelledNativeRefinementCannotReturnCandidate) {
@@ -502,4 +554,42 @@ TEST(OptimizerStairCurve, InvalidIntervalDoesNotInitializeOrReusePreviousAuthori
   ASSERT_TRUE(scan_planner::BsplineOptimizerTestAccess::actualClear(optimizer,controls));
   optimizer.initControlPoints(controls);
   EXPECT_FALSE(scan_planner::BsplineOptimizerTestAccess::actualClear(optimizer,controls));
+}
+
+TEST(OptimizerEvidence, MovingRefinementRetainsAClearDetourWhenFittingCutsInside) {
+  auto map = GridMapTestAccess::productionBox();
+  scan_planner::BsplineOptimizer optimizer;
+  scan_planner::BsplineOptimizerTestAccess::setup(optimizer, map);
+  Eigen::MatrixXd controls = Eigen::MatrixXd::Zero(3, 17);
+  controls.row(2).setConstant(.55);
+  for (int i = 0; i < controls.cols(); ++i) {
+    controls(0, i) = (i - 8) * .25;
+    controls(1, i) = std::max(0., 1.25 - std::abs(i - 8) * .30);
+  }
+  // Use the same per-span fitting samples as moving-boundary retiming.
+  scan_planner::UniformBspline input(controls, 3, 1.);
+  for (int i = 0; i <= controls.cols() - 3; ++i)
+    optimizer.ref_pts_.push_back(input.evaluateDeBoorT(i));
+  Eigen::MatrixXd smoothed;
+  ASSERT_TRUE(optimizer.BsplineOptimizeTrajRefine(controls, 1., smoothed));
+  scan_planner::UniformBspline smooth_curve(smoothed, 3, 1.);
+  map->setOccupied({.025, .825, .55});
+  const auto occupancy = [&](const Eigen::Vector3d& p, double yaw) {
+    return map->getPlanningInflateOccupancy(p, yaw);
+  };
+  ASSERT_EQ(scan_planner::checkWholeSplineCollision(input,.05,occupancy).state,
+            scan_planner::SplineCollisionState::Clear);
+  ASSERT_EQ(scan_planner::checkWholeSplineCollision(smooth_curve,.05,occupancy).state,
+            scan_planner::SplineCollisionState::Collision);
+  Eigen::MatrixXd result;
+  ASSERT_TRUE(optimizer.BsplineOptimizeTrajRefine(controls, 1., result));
+  EXPECT_TRUE(result.isApprox(controls, 0.));
+
+  // A real obstruction near the end must fail even when the first 2/3 pass.
+  map->setOccupied(input.evaluateDeBoorT(input.getTimeSum()));
+  Eigen::MatrixXd previous = Eigen::MatrixXd::Constant(3, 4, 42.);
+  result = previous;
+  EXPECT_FALSE(optimizer.BsplineOptimizeTrajRefine(controls, 1., result));
+  EXPECT_EQ(optimizer.lastFailurePhase(), "failed_final_collision");
+  EXPECT_TRUE(result.isApprox(previous, 0.));
 }

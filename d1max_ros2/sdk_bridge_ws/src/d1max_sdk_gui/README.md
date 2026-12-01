@@ -16,7 +16,7 @@ Features:
 Build:
 
     source /opt/ros/humble/setup.bash
-    cd /home/dndx/智元四足机器人D1\ Max二次开发文档资料包v0.1.0/d1max_ros2/sdk_bridge_ws
+    cd /home/dndx/d1max/platform/d1max_ros2/sdk_bridge_ws
     colcon build --symlink-install --packages-select d1max_sdk_bridge d1max_sdk_gui
     source install/setup.bash
 

@@ -56,6 +56,10 @@ class NavigationOutput(Node):
             "time_alignment_verified": False,
             "trajectory_rate_hz": 5.0,
             "trajectory_max_points": 1800,
+            # Display-only: how long RViz may keep drawing the body from real
+            # local odometry + the last real map alignment while the paired
+            # map output is paused under the SAME localization identity.
+            "display_hold_max_sec": 300.0,
         }
         self.p = {key: self.declare_parameter(key, value).value for key, value in defaults.items()}
         session_dir = self.declare_parameter('session_dir', '').value
@@ -69,6 +73,10 @@ class NavigationOutput(Node):
             or not 1 <= self.p["trajectory_max_points"] <= 10000
         ):
             raise ValueError("invalid bounded trajectory settings")
+        if (type(self.p["display_hold_max_sec"]) not in (int, float)
+                or not 0.0 <= self.p["display_hold_max_sec"] <= 3600.0):
+            raise ValueError("invalid display hold bound")
+        self.display_alignment = None
         if (
             len(set(self.p[k] for k in ("map_frame", "odom_frame", "tracking_frame", "body_frame")))
             != 4
@@ -272,6 +280,11 @@ class NavigationOutput(Node):
         reset = self.core.begin_reset(now)
         if reset:
             key, stamp, pose = reset
+            if self.core.last_heal.get("at") == now:
+                # Same-seed rebuild of the PRIVATE filter from the verified
+                # contract. Field logs must show every one of these events.
+                self.get_logger().info("GlobalOutputHeal " + json.dumps(
+                    self.core.last_heal, allow_nan=False))
             request = SetPose.Request()
             request.pose = pose_message(
                 self.p["map_frame"], pose, stamp, self.core.map_contract["covariance"]
@@ -375,6 +388,10 @@ class NavigationOutput(Node):
             # the coordinates of a position-only prediction's old anchor.
             self.pose_continuity_alignment=(key,compose(pose,inverse(local.pose)),
                                            compose(local.pose,inverse(raw.pose)))
+        if key:
+            # The SAME map->odom the route follower keeps using if the paired
+            # output pauses. Display only; never re-enters EKF or typed state.
+            self.display_alignment = (key, compose(pose, inverse(local.pose)), local.stamp)
         if key and self.wire_session.get('id') and self.wire_session.get('version_id'):
             if raw is not None:
                 local_pose, _, _, local_cov, _ = body_state(local, self.extrinsic)
@@ -436,7 +453,10 @@ class NavigationOutput(Node):
                               if round(state.stamp * 1e9) == output_ns), None)
         coasting = bool(output_source and output_source.extrapolation > .025 + 1e-6)
         model=self.pose_continuity
+        # Only the bounded IMU-gap model can stand in for a pose here. A held
+        # map alignment is a display aid and never a valid compact pose.
         model_valid=bool(model and model['available'] and not valid and not fault and self.future is None
+            and model.get('quality')=='imu_gap_coasting_pose_only'
             and self.core.key()==(model['localization_epoch'],model['localization_seed_id'])
             and fresh(model['estimate_stamp_ns']*1e-9,now,timeout)
             and round(now*1e9)<=model['valid_until_ns'])
@@ -456,6 +476,61 @@ class NavigationOutput(Node):
             'posterior_stamp_ns': model['posterior_stamp_ns'] if model_valid else None,
             'imu_stamp_ns': model['imu_stamp_ns'] if model_valid else None,
         }
+
+    def held_display_value(self, now):
+        """Display-only body: newest REAL local odometry + last REAL map alignment.
+
+        Only while the paired map output is paused under the SAME epoch/seed,
+        i.e. exactly the anchor the route follower is holding. A new seed, a
+        local fault or an expired local sample withdraws it. Never motion
+        usable, never a compact valid pose, never an EKF or typed input.
+        """
+        hold = getattr(self, "display_alignment", None)
+        key = self.core.key()
+        if (hold is None or key is None or hold[0] != key or self.core.fault
+                or not self.core.local or not self.core.local_ready(now)):
+            return None
+        state = self.core.local[-1]
+        published = getattr(self, "global_times", ())
+        if published and published[-1] >= state.stamp:
+            return None  # a real paired output exists for this local sample
+        age = state.stamp - hold[2]
+        if not 0.0 <= age <= self.p.get("display_hold_max_sec", 300.0):
+            return None
+        anchor = hold[1]
+        from .lio_fusion import rotate_pose_covariance
+        global_covariance = rotate_pose_covariance(state.pose_covariance, anchor.orientation)
+        for i in range(3):
+            global_covariance[7*i] += (0.2*age)**2
+            global_covariance[7*(i+3)] += (0.05*age)**2
+        global_state = MotionState(
+            state.stamp, compose(anchor, state.pose),
+            rotate_vector(anchor.orientation, state.world_velocity), state.angular,
+            global_covariance, state.twist_covariance, state.source_stamp, state.imu_stamp,
+            state.extrapolation)
+        body, _, _, pc, _ = body_state(global_state, self.extrinsic)
+        return anchor, state, dict(
+            schema=1, estimate_stamp_ns=round(state.stamp*1e9),
+            session_id=self.wire_session.get("id", ""),
+            map_version_id=self.wire_session.get("version_id", ""),
+            localization_epoch=self.core.epoch, localization_seed_id=str(key[1]),
+            frame_id=self.p["map_frame"], body_frame=self.p["body_frame"],
+            available=True, motion_usable=False, quality="map_alignment_held",
+            reason="paired_map_output_paused_display_uses_held_alignment",
+            hold_reason=str(self.core.filter_fault or self.core.output_attempt_reason or self.core.reason),
+            hold_age_sec=round(age, 3),
+            posterior_stamp_ns=round(state.source_stamp*1e9), imu_stamp_ns=round(state.imu_stamp*1e9),
+            valid_until_ns=round(state.stamp*1e9)+round(self.core.limits.local_timeout*1e9),
+            position=list(body.position), orientation=list(body.orientation),
+            pose_covariance=[float(v) for v in pc])
+
+    def display_hold_status(self, now):
+        value = getattr(self, "pose_continuity", None)
+        if (isinstance(value, dict) and value.get("available") is True
+                and value.get("quality") == "map_alignment_held"):
+            return {"active": True, "age_sec": value.get("hold_age_sec"),
+                    "reason": value.get("hold_reason")}
+        return {"active": False}
 
     def publish_pose_continuity(self, state=None, *, horizon=.75, imu_gap=.5):
         """One public TF writer; model geometry never enters EKF/typed control.
@@ -498,6 +573,15 @@ class NavigationOutput(Node):
                 position=list(body.position),orientation=list(body.orientation),pose_covariance=pc)
             self.tf.sendTransform(transform(self.p['odom_frame'],self.p['body_frame'],local_body,state.stamp))
             self.tf.sendTransform(transform(self.p['map_frame'],self.p['odom_frame'],anchor,state.stamp))
+        else:
+            held=self.held_display_value(now)
+            if held is not None:
+                # Real local motion continues and the follower holds this same
+                # anchor; keep the operator's view consistent with it. The
+                # local odom->body TF was already sent with that local sample.
+                anchor,held_state,held_value=held
+                value.update(held_value)
+                self.tf.sendTransform(transform(self.p['map_frame'],self.p['odom_frame'],anchor,held_state.stamp))
         self.pose_continuity=value
         if key is None or (alignment and alignment[0]!=key) or self.core.fault or self.core.filter_fault:
             self.pose_continuity_alignment=None
@@ -645,6 +729,12 @@ class NavigationOutput(Node):
                 "fresh_correction" if valid else "unavailable"
             ),
             "map_alignment_soft_unavailable": self.core.map_soft_unavailable,
+            "filter_heal": {
+                "pending_reason": self.core.heal_reason(now),
+                "count": self.core.heal_count,
+                "last": self.core.last_heal,
+            },
+            "display_hold": self.display_hold_status(now),
             "output_clock": "local_motion_samples",
             "output_resume_count": self.core.output_resume_count,
             "prediction": self.predictor_status,

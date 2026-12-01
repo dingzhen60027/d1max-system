@@ -594,3 +594,44 @@ TEST(ReferenceLatticeConnector, NarrowEntranceIntermediateAnchorsKeepLegacyRecov
     EXPECT_TRUE(search.getPath().empty());
   }
 }
+
+TEST(ReferenceLatticeConnector, ActualBodyContactCannotBeReplacedByAClearChordOrientation) {
+  auto map=GridMapTestAccess::d1BoxCorridor(false);
+  const Point start(.025,17.025,-.125), end(.025,18.025,-.125);
+  map->setOccupied(start+Point(.35,0.,0.));
+  const double north=std::acos(-1.)*.5;
+  ASSERT_EQ(map->getPlanningInflateOccupancy(start,0.),1);
+  ASSERT_EQ(map->getPlanningInflateOccupancy(start,north),0);
+  AStar planner;planner.initGridMapFromEnvironment(map);
+  ASSERT_EQ(planner.AstarSearch(.05,start,end,false,true,{true,true}),ASTAR_RET::SUCCESS);
+  const ExactReferenceDeparture measured{{0.,0.,0.},{}};
+  EXPECT_EQ(planner.AstarSearch(.05,start,end,false,true,{true,true},&measured),
+            ASTAR_RET::INIT_START_OCCUPIED);
+  EXPECT_TRUE(planner.getPath().empty());
+}
+
+TEST(ReferenceLatticeConnector, BlockedInitialTurnSelectsADifferentFreeDeparture) {
+  auto map=GridMapTestAccess::d1BoxCorridor(false);
+  const Point start(.025,17.025,-.125), end(.025,18.025,-.125);
+  map->setOccupied(start+Point(.30,.30,0.));
+  const double north=std::acos(-1.)*.5;
+  ASSERT_EQ(map->getPlanningInflateOccupancy(start,0.),0);
+  ASSERT_EQ(map->getPlanningInflateOccupancy(start,north),0);
+  ASSERT_EQ(map->getPlanningInflateOccupancy(start,north*.5),1);
+  const auto reachable=[&](double bearing) {
+    const int n=std::max(1,static_cast<int>(std::ceil(std::abs(bearing)/.015)));
+    for(int i=0;i<=n;++i)if(map->getPlanningInflateOccupancy(start,bearing*i/n)!=0)return false;
+    return true;
+  };
+  AStar planner;planner.initGridMapFromEnvironment(map);
+  ASSERT_EQ(planner.AstarSearch(.05,start,end,false,true,{true,true}),ASTAR_RET::SUCCESS);
+  EXPECT_EQ(planner.getPath().size(),2u);
+  const ExactReferenceDeparture measured{{0.,0.,0.},[&](double yaw){return reachable(yaw)?0:1;}};
+  ASSERT_EQ(planner.AstarSearch(.05,start,end,false,true,{true,true},&measured),ASTAR_RET::SUCCESS)
+      <<planner.lastSearchReason();
+  const auto path=planner.getPath();
+  ASSERT_GT(path.size(),2u);
+  const Point delta=path[1]-start;
+  EXPECT_TRUE(reachable(std::atan2(delta.y(),delta.x())));
+  checkWholePath(*map,path,start,end);
+}

@@ -62,6 +62,23 @@ def test_compiled_version_and_link_evidence(vendor):
     assert evidence['gtsam_library'].endswith('libgtsam.so.4.1.1')
 
 
+def test_relocated_workspace_keeps_original_compile_evidence(vendor, tmp_path):
+    moved = tmp_path / 'project/planner'
+    moved.parent.mkdir()
+    vendor.rename(moved)
+    vendor.symlink_to(moved, target_is_directory=True)
+    assert runtime.vendorverify(moved)['vendor_root'] == str(moved)
+
+
+@pytest.mark.parametrize('flag', ['-DORIGINAL_HEADER=', '# unused '])
+def test_header_path_outside_include_operand_is_not_compile_evidence(vendor, flag):
+    install = vendor / 'planner/lib/3rdparty/gtsam-4.1.1/install'
+    flags = vendor / 'planner/lib/build/src/trajectory_optimization/CMakeFiles/gpmp_optimizer.dir/flags.make'
+    flags.write_text(f'CXX_INCLUDES = -I/other/include\n{flag}{install}\n')
+    with pytest.raises(runtime.NativeRuntimeError, match='compile/link'):
+        runtime.vendorverify(vendor)
+
+
 def test_missing_build_evidence_fails_closed(vendor):
     (vendor / 'planner/lib/build/src/trajectory_optimization/CMakeFiles/gpmp_optimizer.dir/link.txt').unlink()
     with pytest.raises(runtime.NativeRuntimeError, match='missing'):

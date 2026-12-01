@@ -249,7 +249,7 @@ def test_missing_collision_never_falls_back_to_visual(tmp_path):
 
 
 def test_real_d1max_cad_sensor_origins_and_wheel_dimensions_if_assets_present():
-    asset = Path('/home/dndx/智元四足机器人D1 Max二次开发文档资料包v0.1.0/d1max_ros2/urdf_ws/src/max_description/urdf/max.urdf')
+    asset = Path('/home/dndx/d1max/platform/d1max_ros2/urdf_ws/src/max_description/urdf/max.urdf')
     if not asset.is_file(): pytest.skip('official D1 Max assets unavailable on this host')
     model = RobotSelfModel.from_urdf(asset)
     assert model.root_link == 'BASE_LINK'

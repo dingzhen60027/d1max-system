@@ -23,7 +23,14 @@ string support_hash
 bool valid
 bool whole_curve
 # Only an already committed curve may be checked from measured progress back
-# by reverse_margin_m through its real end. This never certifies a new curve.
+# by reverse_margin_m. Normally checked_to_time == curve_duration. The formal
+# reason occupied_ahead_replanning, valid=true, whole_curve=false and
+# remaining_curve=true explicitly certify ONLY the continuous clear prefix
+# through checked_to_time < curve_duration. Entry/reverse margin must be clear;
+# the obstructed suffix is not executable and requests replanning immediately.
+# The controller smoothly approaches this finite endpoint while waiting for a
+# replacement; reaching it is NOT task completion. New candidates still need
+# whole_curve through their real end. No added field / wire ABI change.
 bool remaining_curve
 float64 checked_from_time
 float64 checked_to_time

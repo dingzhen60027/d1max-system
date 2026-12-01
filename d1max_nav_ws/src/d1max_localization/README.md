@@ -41,7 +41,7 @@ Web 启停、RViz 手动初值的职责不变。此功能不连接 SDK、不申�
 ```bash
 source /opt/ros/humble/setup.bash
 OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 /usr/bin/python3 tools/validation/global_relocalization_probe.py \
-  --map '/home/dndx/智元四足机器人D1 Max二次开发文档资料包v0.1.0/d1max_ros2/map_manager/data/processed/20260923_141005_sc-pgo-0923-crossfloor-structure-v1_2c7218/processed_map.pcd' \
+  --map '/home/dndx/d1max/platform/d1max_ros2/map_manager/data/processed/20260923_141005_sc-pgo-0923-crossfloor-structure-v1_2c7218/processed_map.pcd' \
   --bag experiments/near_field_feasibility/20260927_live_static_W2CBQT/capture01/bag \
   --topic /d1max/localization/perception/rays_raw --static-raw \
   --cache experiments/global_relocalization_20261002/cache \
@@ -260,7 +260,7 @@ SDK 速度唯一来源为 `IDataCallback::OnMcData`。不接受 `OnSpeedData`、
 
 ## 构建与离线测试
 
-先 source D1 `d1max_ros2_env.sh` 和 `/home/dndx/d1max_nav_ws/install/setup.bash`；在 nav 工作区：
+先 source D1 `d1max_ros2_env.sh` 和 `/home/dndx/d1max/nav_ws/install/setup.bash`；在 nav 工作区：
 
 ```bash
 export RMW_IMPLEMENTATION=rmw_zenoh_cpp

@@ -31,6 +31,29 @@ using DetourSearch = std::function<DetourSearchResult(
 using LegacyDetourSearch = std::function<std::vector<Eigen::Vector3d>(
     const Eigen::Vector3d &, const Eigen::Vector3d &)>;
 
+// A long rectangular robot needs approach distance, not extra hard inflation.
+// Two equal circular arcs of radius R give lateral displacement d with forward
+// extent sqrt(4*R*d-d*d). Add the existing body extent so the guide has room to
+// turn before its corner reaches the obstruction. This selects movable local
+// seed anchors only; exact measured endpoints and the committed route stay put.
+inline double detourApproachMargin(double original,double body_extent,double radius,
+                                   double comfort) {
+  if(!std::isfinite(body_extent)||body_extent<=0.||!std::isfinite(radius)||radius<=0.||
+     !std::isfinite(comfort)||comfort<=0.)return original;
+  const double shift=std::min(comfort,2.*radius);
+  return std::max(original,std::min(2.,body_extent+std::sqrt(4.*radius*shift-shift*shift)));
+}
+
+inline bool levelReference(const std::vector<Eigen::Vector3d>& reference,double resolution) {
+  if(reference.size()<2||!std::isfinite(resolution)||resolution<=0.)return false;
+  double low=reference.front().z(),high=low;
+  for(const auto& p:reference) {
+    if(!p.allFinite())return false;
+    low=std::min(low,p.z());high=std::max(high,p.z());
+  }
+  return high-low<=resolution*.5;
+}
+
 // Nonzero occupancy queries (including out-of-map=-1) are blocked. Native
 // unobserved in-map cells retain GridMap's existing policy; this helper does
 // not prove ground support or turn unobserved space into measured free space.

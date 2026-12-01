@@ -192,6 +192,11 @@ namespace scan_planner
   {
     /* planning algorithm parameters */
     double max_vel_, max_acc_, max_jerk_; // physical limits
+    // The optimizer's own (soft) targets below the hard caps above. Seed
+    // timing and rolling-window end speeds aim here, so a fitted curve does
+    // not overshoot the hard cap and get uniformly stretched; a uniform
+    // stretch also slowed the executed beginning of every rolling curve.
+    double cruise_vel_{-1.}, cruise_acc_{-1.};
     double vel_tolerance_, acc_tolerance_;
     double ctrl_pt_dist;                  // distance between adjacient B-spline control points
     double feasibility_tolerance_;        // permitted ratio of vel/acc exceeding limits

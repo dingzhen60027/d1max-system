@@ -116,6 +116,9 @@ namespace scan_planner
     SoftClearanceReport improveTrajectoryClearance(UniformBspline& accepted,
         const SoftClearanceAdmission& admission,
         const SoftClearanceWorkContext& context = {});
+    SoftClearanceOptions clearancePreference() const {
+      auto options=soft_clearance_;options.preferred_turn_radius=preferred_turn_radius_;return options;
+    }
 
     inline int getOrder(void) { return order_; }
 
@@ -140,6 +143,8 @@ namespace scan_planner
     }
     bool control_points_initialized_{false};
     bool use_actual_stair_curve_{false};
+    bool assignReboundDirections(const std::vector<Eigen::Vector3d>& path,
+        std::pair<int, int> collision, std::pair<int, int> coverage);
     bool actualStairCurveClear(const Eigen::MatrixXd &points);
     std::vector<std::vector<Eigen::Vector3d>> initControlPointsImpl(
         Eigen::MatrixXd &init_points, bool flag_first_init);

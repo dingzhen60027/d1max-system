@@ -37,7 +37,7 @@ Web 负责显式连接、启动、停止和打开唯一 RViz；初值、三维�
 
 ## 范围
 
-- 自动扫描 `/home/dndx/d1max_nav_ws/maps`，不移动、不重命名原文件；
+- 自动扫描 `/home/dndx/d1max/nav_ws/maps`，不移动、不重命名原文件；
 - 分类展示 Faster-LIO、FAST-LIO2、SC-PGO 优化图和 PCT 规划派生点云；
 - 读取 PCD/PLY 点数、大小、时间、回环接受/拒绝次数和完整性提示；
 - 浏览器内 Three.js 高度着色 3D 预览；
@@ -66,7 +66,7 @@ Web 负责显式连接、启动、停止和打开唯一 RViz；初值、三维�
 - 关闭浏览器标签页不会停止录制；使用“停止并保存”。关闭 Web 服务会请求保存并清理所属进程。进程身份使用 PID + Linux 启动标识 + job 路径校验，互斥文件锁阻止并发录制；遇到外部 CLI 录制只报冲突、不强杀。
 - Web 建图/定位与此原始录制入口互斥，防止录进回放数据或启动脚本干扰录制。现有 CLI `record_slam_bag.sh` 保留不变。
 
-新文件默认保存到 `/home/dndx/d1max_nav_ws/bags/`。自动索引该目录以及
+新文件默认保存到 `/home/dndx/d1max/nav_ws/bags/`。自动索引该目录以及
 `/home/dndx/d1max_rosbag903/`、`/home/dndx/d1max_rosbags/` 中的旧包（最多三层，不跟随符号链接）。
 `D1MAX_BAG_DIR` 可设置新录制目录；`D1MAX_BAG_LIBRARY_ROOTS` 以冒号分隔额外管理目录，设为空可禁用额外目录。
 不移动、不重命名原始 bag；显示名、备注、归档写入 `data/bags/catalog.json`。
@@ -118,7 +118,7 @@ LIO-SAM 目前只纳管完成后的结果，不加入正式建图启动后端。
 cd d1max_ros2/map_manager
 python3 -m backend.mapping.lio_sam_artifacts \
   --run /absolute/path/to/completed-lio-sam-run \
-  --maps-root /home/dndx/d1max_nav_ws/maps --sensor-mode dual
+  --maps-root /home/dndx/d1max/nav_ws/maps --sensor-mode dual
 ```
 
 只复制最终 `GlobalMap.pcd` 到全新的 `maps/lio_sam/<run>/`，最后写完成清单；源实验文件不动，
@@ -141,7 +141,7 @@ python3 -m backend.mapping.lio_sam_artifacts \
 PCD 到处理 PCD 的过程：
 
 ```bash
-cd '/home/dndx/智元四足机器人D1 Max二次开发文档资料包v0.1.0'
+cd '/home/dndx/d1max/platform'
 PYTHONPATH=d1max_ros2/map_manager \
   python3 \
   -m backend.pointcloud_pipeline \
@@ -202,14 +202,14 @@ cd d1max_ros2/map_manager
 
 初值 API 显式传 `reference: body`，位置和方向都指机身，后台依据同一份 YAML 组合一次固定机身→tracking 外参；不自动估计地面、不附加 Z 偏移、不修改地图。像素/地图坐标纯函数在 `frontend/src/lib/pose-estimate.js`，手势组件在 `PoseEstimateMap.jsx`，ROS 变换在导航包 `initial_pose.py`，职责分离。匹配器诊断显示未收敛 / 门限拒绝 / 过期等原因；橙色 `scan_initial_preview` 是未验证的显示数据，不能用于导航。
 
-唯一算法配置为 `/home/dndx/d1max_nav_ws/src/d1max_localization/config/localization.yaml`，每次启动保存到 `data/localization/<session>/`，另存状态、初值回执与日志。`d1max-localization-managed.service` 使用独立 cgroup，绑定 Web 生命周期；停止等待 12 秒后清理其全部子孙节点。停止定位不关闭共享监看链路，关闭 Web 会停止定位。API 为 `/api/localization/{overview,config,connect,start,stop,initial-pose}`，配置凭据仅在后端使用。
+唯一算法配置为 `/home/dndx/d1max/nav_ws/src/d1max_localization/config/localization.yaml`，每次启动保存到 `data/localization/<session>/`，另存状态、初值回执与日志。`d1max-localization-managed.service` 使用独立 cgroup，绑定 Web 生命周期；停止等待 12 秒后清理其全部子孙节点。停止定位不关闭共享监看链路，关闭 Web 会停止定位。API 为 `/api/localization/{overview,config,connect,start,stop,initial-pose}`，配置凭据仅在后端使用。
 
-离线算法与帧说明见 `/home/dndx/d1max_nav_ws/src/d1max_localization/README.md`。Web 回归：`python -m unittest discover -s tests`；浏览器检查：`frontend/scripts/verify-localization.mjs`（POST 全部拦截，不启动实机）；进程清理检查：`D1MAX_LOCALIZATION_QA=1 python scripts/verify_localization_cgroup.py`（独立 QA 单元，不操作生产服务）。
+离线算法与帧说明见 `/home/dndx/d1max/nav_ws/src/d1max_localization/README.md`。Web 回归：`python -m unittest discover -s tests`；浏览器检查：`frontend/scripts/verify-localization.mjs`（POST 全部拦截，不启动实机）；进程清理检查：`D1MAX_LOCALIZATION_QA=1 python scripts/verify_localization_cgroup.py`（独立 QA 单元，不操作生产服务）。
 
 ## 启动
 
 ```bash
-cd '/home/dndx/智元四足机器人D1 Max二次开发文档资料包v0.1.0'
+cd '/home/dndx/d1max/platform'
 ./start_d1max_map_manager.sh
 ```
 

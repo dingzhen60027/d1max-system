@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" class="dg" width="1120" height="300" viewBox="0 0 1120 300" role="img" aria-label="Sensing feeds. The robot's lidars and IMU reach the lidar adapter over Zenoh. The adapter feeds Faster-LIO, then ICP and the localizer, then the EKF and output node, which publishes state to the BT navigator, reference manager, SCAN, the ray projector, the follower and the SDK writer. The adapter also sends per-sensor rays to the ray projector, which feeds SCAN's GridMap.">
+<style><![CDATA[
+@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500&family=IBM+Plex+Sans:wght@400;500;600&display=swap');
+:root {
+  --paper: #F2F4F5;
+  --surface: #FFFFFF;
+  --ink: #16202A;
+  --muted: #55636F;
+  --rule: #D2D9DF;
+  --tint: #E7ECEF;
+  --accent: #B45309;      /* motion command path only */
+  --risk: #A3341F;
+  --risk-soft: #FBEEEA;
+  --font-display: "Archivo", "Helvetica Neue", Arial, sans-serif;
+  --font-body: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+}
+.bg { fill: var(--surface); }
+.dg { color: var(--ink); font-family: var(--font-body); }
+.dg .box { fill: var(--surface); stroke: var(--ink); stroke-width: 1.25; }
+.dg .box.hw { fill: var(--tint); }
+.dg .t { fill: var(--ink); font: 600 14px var(--font-body); }
+.dg .s { fill: var(--muted); font: 400 12px var(--font-body); }
+.dg .lbl { fill: var(--muted); font: 400 12px var(--font-body); }
+.dg .lbl.mo { fill: var(--accent); font-weight: 500; }
+.dg .ln { fill: none; stroke: var(--ink); stroke-width: 1.4; }
+.dg .mo-ln { fill: none; stroke: var(--accent); stroke-width: 2.4; }
+.dg .fb { fill: none; stroke: var(--muted); stroke-width: 1.4; stroke-dasharray: 5 4; }
+.dg .proc { fill: none; stroke: var(--muted); stroke-width: 1.2; stroke-dasharray: 2 4; }
+.dg .proc-lbl { fill: var(--muted); font: 500 11.5px var(--font-mono); }
+.dg .hd { fill: var(--ink); }
+.dg .hd-mo { fill: var(--accent); }
+.dg .hd-fb { fill: var(--muted); }
+]]></style>
+<rect class="bg" x="0" y="0" width="1120" height="300"/>
+          <defs>
+            <marker id="f2-ink" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="hd" d="M0,0 L10,5 L0,10 z"/></marker>
+          </defs>
+
+          <path class="ln" d="M170,80 H248" marker-end="url(#f2-ink)"/>
+          <text class="lbl" x="210" y="72" text-anchor="middle">over Zenoh</text>
+          <text class="lbl" x="210" y="97" text-anchor="middle">lidars, IMU</text>
+          <path class="ln" d="M400,80 H478" marker-end="url(#f2-ink)"/>
+          <text class="lbl" x="440" y="72" text-anchor="middle">merged cloud</text>
+          <text class="lbl" x="440" y="97" text-anchor="middle">+ IMU</text>
+          <path class="ln" d="M630,80 H708" marker-end="url(#f2-ink)"/>
+          <text class="lbl" x="670" y="72" text-anchor="middle">odometry</text>
+          <text class="lbl" x="670" y="97" text-anchor="middle">deskewed</text>
+          <path class="ln" d="M860,80 H938" marker-end="url(#f2-ink)"/>
+          <text class="lbl" x="900" y="72" text-anchor="middle">map pose</text>
+          <path class="ln" d="M325,107 V230 H478" marker-end="url(#f2-ink)"/>
+          <text class="lbl" x="402" y="222" text-anchor="middle">per-sensor rays</text>
+          <path class="ln" d="M630,230 H708" marker-end="url(#f2-ink)"/>
+          <text class="lbl" x="670" y="222" text-anchor="middle">rays_odom</text>
+          <path class="ln" d="M1015,107 V179" marker-end="url(#f2-ink)"/>
+          <text class="lbl" x="1005" y="138" text-anchor="end">state (map)</text>
+          <text class="lbl" x="1005" y="154" text-anchor="end">local_state (odom)</text>
+
+          <rect class="box hw" x="20" y="53" width="150" height="54" rx="3"/>
+          <text class="t" x="95" y="76" text-anchor="middle">Robot NX</text>
+          <text class="s" x="95" y="93" text-anchor="middle">2 lidars + IMU</text>
+          <rect class="box" x="250" y="53" width="150" height="54" rx="3"/>
+          <text class="t" x="325" y="76" text-anchor="middle">Lidar adapter</text>
+          <text class="s" x="325" y="93" text-anchor="middle">dual_lidar_adapter</text>
+          <rect class="box" x="480" y="53" width="150" height="54" rx="3"/>
+          <text class="t" x="555" y="76" text-anchor="middle">Faster-LIO</text>
+          <text class="s" x="555" y="93" text-anchor="middle">odometry, deskew</text>
+          <rect class="box" x="710" y="53" width="150" height="54" rx="3"/>
+          <text class="t" x="785" y="76" text-anchor="middle">ICP + localizer</text>
+          <text class="s" x="785" y="93" text-anchor="middle">epoch · seed</text>
+          <rect class="box" x="940" y="53" width="150" height="54" rx="3"/>
+          <text class="t" x="1015" y="76" text-anchor="middle">EKF + output</text>
+          <text class="s" x="1015" y="93" text-anchor="middle">map + odom state</text>
+          <rect class="box" x="480" y="203" width="150" height="54" rx="3"/>
+          <text class="t" x="555" y="226" text-anchor="middle">Ray projector</text>
+          <text class="s" x="555" y="243" text-anchor="middle">self-filter, odom</text>
+          <rect class="box" x="710" y="203" width="150" height="54" rx="3"/>
+          <text class="t" x="785" y="226" text-anchor="middle">SCAN GridMap</text>
+          <text class="s" x="785" y="243" text-anchor="middle">5 cm · 12×12×3 m</text>
+          <rect class="box" x="940" y="181" width="150" height="106" rx="3"/>
+          <text class="t" x="1015" y="202" text-anchor="middle">Consumers</text>
+          <text class="s" x="1015" y="222" text-anchor="middle">BT navigator</text>
+          <text class="s" x="1015" y="239" text-anchor="middle">Reference manager</text>
+          <text class="s" x="1015" y="256" text-anchor="middle">SCAN, projector</text>
+          <text class="s" x="1015" y="273" text-anchor="middle">Follower, SDK writer</text>
+        </svg>

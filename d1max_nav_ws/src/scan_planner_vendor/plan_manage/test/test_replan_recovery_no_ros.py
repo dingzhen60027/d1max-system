@@ -93,6 +93,8 @@ public:
   std::shared_ptr<Validator> execution_validator_;
   ReferenceMetadata reference_metadata_;
   bool blocked_entry_replan_pending_=false,force_visible_side_target_=false;
+  bool prefer_forward_entry_recovery_=false;
+  void refreshNativeEntryRecoveryIntent() {} // Actual native facts and FSM helper use the native entry/target tests.
   bool local_follower_=true;
   unsigned ordinary_progress_triggers=0;
   double max_replan_interval_=.2;
@@ -542,7 +544,8 @@ int main() {
     expect(f.environmentChangedSinceFailure(),"existing_new_map_source_trigger_preserved");
   }
   for(const auto* phase:{"waiting_recheck","waiting_observed_space","failed_final_collision","failed_splice_prefix_collision",
-      "candidate_latest_geometry_rejected"}) {
+      "candidate_latest_geometry_rejected","failed_reference_start_occupied","failed_reference_target_occupied",
+      "failed_reference_search_collision"}) {
     FSM f;f.last_attempt_failure_phase_=phase;f.waitForChangedEnvironment();
     auto& map=*f.planner_manager_->grid_map_;
     expect(!f.environmentChangedSinceFailure(),"same_geometric_map_and_same_source_never_busy_retries");

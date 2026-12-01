@@ -41,6 +41,80 @@ def polyline_sha256(points, layers):
         layer_ids=np.asarray(layers, dtype=int))).encode()).hexdigest()
 
 
+def join_flat_approach(compiled, masked, settings, start, layer, floor):
+    """Join the floor end of this flight ahead of the exact start on its flat lead-in.
+
+    The bundle has already been checked against this immutable map. The new chord
+    is a separate piece of geometry and must pass the stair mask's cell supercover.
+    Return canonical ascent-order legs for the existing partial-route coordinator.
+    """
+    from .tomogram_map import TomogramError
+    descending = floor == 'upper'
+    flight = 'stair_upper' if descending else 'stair_lower'
+    original = compiled['legs'][flight]
+    order = -1 if descending else 1
+    points = np.asarray(original['path'])[::order]
+    layers = np.asarray(original['layer_ids'])[::order]
+    start = np.asarray(start, dtype=float)
+    tolerance = settings['limits']['max_selection_height_error_m']
+    flat = np.abs(points[:, 2] - points[0, 2]) <= tolerance
+    breaks = np.flatnonzero(~flat)
+    end = int(breaks[0]) if len(breaks) else len(points)
+    if end < 2 or abs(start[2] - points[0, 2]) > tolerance:
+        return None
+
+    # Only the contiguous level approach from this portal is eligible. A later
+    # turn, landing, or another flight can occupy the same XY at another height.
+    delta = np.diff(points[:end, :2], axis=0)
+    lengths = np.linalg.norm(delta, axis=1)
+    stations = np.r_[0., np.cumsum(lengths)]
+    along = np.einsum('ij,ij->i', start[:2] - points[:end-1, :2], delta)
+    fraction = np.clip(along / np.maximum(lengths**2, 1e-20), 0., 1.)
+    projected = points[:end-1] + fraction[:, None] * np.diff(points[:end], axis=0)
+    distance = np.linalg.norm(projected[:, :2] - start[:2], axis=1)
+    # One physical floor can change native slice along this same level approach.
+    # Identify the start's branch by its actual slice, then validate any adjacent
+    # slice transition on the chord using the map's normal overlap check.
+    same_slice = (layers[:end-1] == layer) | (layers[1:end] == layer)
+    near = (distance <= 2 * np.sqrt(2.) * masked.resolution) & same_slice & (
+        np.abs(projected[:, 2] - start[2]) <= tolerance)
+    candidates = np.flatnonzero(near)
+    if not len(candidates) or np.any(np.diff(candidates) != 1):
+        return None
+    index = candidates[np.argmin(distance[candidates])]
+    station = stations[index] + fraction[index] * lengths[index]
+    if station <= masked.resolution:
+        return None
+    # Lead into the tangent instead of making a perpendicular snap to the line.
+    target = min(stations[-1], station + max(masked.resolution, 2 * distance[index]))
+    edge = min(int(np.searchsorted(stations, target, side='right'))-1, end-2)
+    if lengths[edge] <= 1e-10:
+        return None
+    t = (target - stations[edge]) / lengths[edge]
+    if layers[edge] != layers[edge+1]:
+        t = 1.  # join at the explicit slice boundary's verified endpoint
+    join = points[edge] + t * (points[edge+1] - points[edge])
+    join_layer = layers[edge+1] if t >= 1.-1e-10 else layers[edge]
+    try:
+        masked.validate_path([start, join], [layer, join_layer], surface_tolerance_m=tolerance)
+    except TomogramError:
+        return None
+    tail = edge + 2 if t >= 1.-1e-10 else edge + 1
+    coincident = np.array_equal(start, join) and layer == join_layer
+    prefix = [start] if coincident else [start, join]
+    xyz = np.vstack([prefix, points[tail:]])[::order]
+    prefix_layers = [layer] if coincident else [layer, join_layer]
+    ids = np.r_[prefix_layers, layers[tail:]][::order]
+    shortened = dict(path=xyz, layer_ids=ids, algorithm='checked join to compiled stair approach',
+                     curve_validation='joined_polyline_current_tomogram_supercover',
+                     curve_partition_points=len(xyz))
+    if descending:
+        return {('stair_upper', 'landing', 'goal'): shortened,
+                ('stair_lower', 'entry', 'landing'): compiled['legs']['stair_lower']}
+    return {('stair_lower', 'start', 'landing'): shortened,
+            ('stair_upper', 'landing', 'exit'): compiled['legs']['stair_upper']}
+
+
 def derive_model_ground(points, model):
     """Explicit ground-Z derivative; XY and points outside model stay literal."""
     original=np.asarray(points,dtype=float)

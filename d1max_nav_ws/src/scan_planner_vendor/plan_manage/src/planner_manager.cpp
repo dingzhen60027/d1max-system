@@ -1,5 +1,7 @@
 // #include <fstream>
 #include <plan_manage/planner_manager.h>
+#include <plan_manage/forward_detour_seed.hpp>
+#include <plan_manage/measured_heading_start.hpp>
 #include <chrono>
 #include <thread>
 #include <bspline_opt/reference_path.hpp>
@@ -64,6 +66,10 @@ namespace scan_planner
     pp_.max_vel_ = get_double("manager.max_vel", -1.0);
     pp_.max_acc_ = get_double("manager.max_acc", -1.0);
     pp_.max_jerk_ = get_double("manager.max_jerk", -1.0);
+    const double nominal_vel=get_double("optimization.max_vel", -1.0);
+    const double nominal_acc=get_double("optimization.max_acc", -1.0);
+    pp_.cruise_vel_=nominal_vel>0.?std::min(nominal_vel,pp_.max_vel_):pp_.max_vel_;
+    pp_.cruise_acc_=nominal_acc>0.?std::min(nominal_acc,pp_.max_acc_):pp_.max_acc_;
     pp_.vel_tolerance_ = get_double("optimization.vel_tolerance", 1.0);
     pp_.acc_tolerance_ = get_double("optimization.acc_tolerance", 1.0);
     pp_.feasibility_tolerance_ = get_double("manager.feasibility_tolerance", 0.0);
@@ -181,7 +187,9 @@ namespace scan_planner
     local_reference_=owner.local_reference_;
     local_reference_support_=owner.local_reference_support_;
     local_reference_has_projection_connector_=owner.local_reference_has_projection_connector_;
+    local_reference_forward_bend_=owner.local_reference_forward_bend_;
     final_endpoint_reseed_=owner.final_endpoint_reseed_;
+    local_reference_reversing_portal_=owner.local_reference_reversing_portal_;
     // Guided mode does not use the polynomial global trajectory. Do not copy
     // uninitialized upstream storage before the first accepted local solve.
     if (owner.local_data_.traj_id_>0) local_data_=owner.local_data_;
@@ -408,6 +416,8 @@ namespace scan_planner
          << endl;
 
     if ((start_pt - local_target_pt).norm() < 0.2&&
+        !shortPortalApproachAllowed(local_reference_reversing_portal_,local_reference_,
+            start_pt,local_target_pt,planned_splice_.has_value())&&
         !finalEndpointShortConnectionAllowed(final_endpoint_reseed_,local_reference_,start_pt,
           local_target_pt,planned_splice_.has_value()))
     {
@@ -472,6 +482,25 @@ namespace scan_planner
         start_vel.x(),start_vel.y(),start_vel.z(),forward_boundary.velocity_residual_mps,
         measured_candidate_join_velocity_tolerance_mps,forward_boundary.reference_direction.x(),
         forward_boundary.reference_direction.y(),forward_boundary.reference_direction.z(),measured_body_pose_.source_stamp);
+    // At rest, the curve would begin by turning in place toward the route.
+    // If that turn is blocked but the measured pose is clear, leave forward
+    // along the measured heading instead of waiting on an impossible turn.
+    if(guided&&!planning_only_geometry_&&!planned_splice_&&heading_contract.align_then_forward&&
+       heading_contract.policy==BodyHeadingPolicy::PathTangent&&measuredHeadingEnabled(heading_contract)) {
+      const auto free=[this](const Eigen::Vector3d& p,double yaw) {
+        return solveAllowed(solve_budget_)&&grid_map_->getPlanningInflateOccupancy(p,yaw)==0;
+      };
+      if(const auto seed=measuredHeadingStart(forward_boundary,start_pt,acquired_start_velocity,
+           heading_contract.measured_yaw,heading_contract.minimum_direction_speed,
+           grid_map_->getResolution(),heading_contract.body_extent,free)) {
+        start_vel=seed->velocity;
+        RCLCPP_INFO(node_->get_logger(),
+            "NativeForwardBoundary measured_heading_start in_place_turn_blocked body_yaw=%.6f route_yaw=%.6f acquired_velocity=[%.6f,%.6f,%.6f] optimizer_velocity=[%.6f,%.6f,%.6f] residual_mps=%.6f join_tolerance_mps=%.6f source=%.9f",
+            heading_contract.measured_yaw,seed->route_yaw,acquired_start_velocity.x(),acquired_start_velocity.y(),
+            acquired_start_velocity.z(),start_vel.x(),start_vel.y(),start_vel.z(),seed->residual_mps,
+            measured_candidate_join_velocity_tolerance_mps,measured_body_pose_.source_stamp);
+      }
+    }
     const CubicMotionBoundary motion_boundary{start_pt,start_vel,start_acc,
         local_target_pt,local_target_vel,Eigen::Vector3d::Zero()};
     if (guided && (!start_vel.allFinite() || !start_acc.allFinite() ||
@@ -505,9 +534,38 @@ namespace scan_planner
         }
       }
       ASTAR_RET search_result=ASTAR_RET::SEARCH_ERR;
+      const auto clearance=bspline_optimizer_rebound_->clearancePreference();
+      // Stair support geometry owns its existing narrow-channel strategy.
+      // Only level references change seed quality here, never their hard body
+      // envelope, the controller or the published global route.
+      const bool level_detour=(!local_reference_support_||!local_reference_support_->isStair())&&
+          levelReference(local_reference_,grid_map_->getResolution());
+      const double detour_margin=level_detour?detourApproachMargin(reference_detour_anchor_margin_,
+          grid_map_->queryBodyExtent(),clearance.preferred_turn_radius,clearance.distance):
+          reference_detour_anchor_margin_;
+      std::optional<ExactReferenceDeparture> measured_departure;
+      if(!planned_splice_ && measuredHeadingEnabled(heading_contract) &&
+         grid_map_->planningBodyEnvelope().model==CollisionModel::OrientedBox &&
+         (start_pt-measured_body_pose_.position).norm()<=1e-9) {
+        const auto rotation=measured_body_pose_.orientation.normalized().toRotationMatrix();
+        const double roll=std::atan2(rotation(2,1),rotation(2,2));
+        const double pitch=std::atan2(-rotation(2,0),std::hypot(rotation(0,0),rotation(1,0)));
+        measured_departure=ExactReferenceDeparture{{roll,pitch,measured_yaw},{}};
+        if(heading_contract.align_then_forward && heading_contract.policy==BodyHeadingPolicy::PathTangent &&
+           acquired_start_velocity.head<2>().norm()<heading_contract.minimum_direction_speed &&
+           start_vel.head<2>().norm()<heading_contract.minimum_direction_speed) {
+          // At rest a straight first guidance edge entails turning to its
+          // bearing. Try another native edge if that turn would clip the wall.
+          // Rolling/spliced trajectories retain their continuous motion model.
+          measured_departure->entry_occupancy=[&](double bearing) {
+            return stationaryReferenceTurnOccupancy(*grid_map_,start_pt,measured_yaw,bearing,
+                                                    heading_contract.body_extent,solve_budget_);
+          };
+        }
+      }
       std::optional<ReferenceSearchFailureDiagnostic> last_search_query;
       const auto search=[this, &search_result, &start_pt, &local_target_pt, &last_search_query,
-                         &heading_contract](const Eigen::Vector3d &a, const Eigen::Vector3d &b) -> DetourSearchResult {
+                         &heading_contract,&clearance,&measured_departure,level_detour](const Eigen::Vector3d &a, const Eigen::Vector3d &b) -> DetourSearchResult {
         if (!solveAllowed(solve_budget_))
           return {};
         // Exact reference anchors are immutable. Direct and actual first/last
@@ -516,13 +574,21 @@ namespace scan_planner
         // Recover heading independently only at this solve's actual start
         // and selected goal. Intermediate reference anchors retain the proven
         // retreat/advance preference before introducing a turning detour.
+        struct RestorePreference {
+          AStar& search;double previous;
+          ~RestorePreference(){search.exchangeReferenceClearance(previous);}
+        } restore{*bspline_optimizer_rebound_->a_star_,
+            bspline_optimizer_rebound_->a_star_->exchangeReferenceClearance(level_detour?clearance.distance:0.)};
+        const bool solve_start=(a-start_pt).norm()<=1e-9;
+        const auto* departure=solve_start && measured_departure ? &*measured_departure : nullptr;
         search_result=bspline_optimizer_rebound_->a_star_->AstarSearch(
             grid_map_->getResolution(), a, b, false, true,
-            {(a-start_pt).norm()<=1e-9,(b-local_target_pt).norm()<=1e-9});
+            {solve_start,(b-local_target_pt).norm()<=1e-9},departure);
         last_search_query=ReferenceSearchFailureDiagnostic{a,b,start_pt,local_target_pt,
-            heading_contract.policy==BodyHeadingPolicy::HoldHeading?heading_contract.measured_yaw:
-              std::atan2(b.y()-a.y(),b.x()-a.x()),
-            static_cast<int>(search_result),planned_splice_.has_value()};
+            departure?departure->rpy.z():heading_contract.policy==BodyHeadingPolicy::HoldHeading?
+              heading_contract.measured_yaw:std::atan2(b.y()-a.y(),b.x()-a.x()),
+            static_cast<int>(search_result),planned_splice_.has_value(),
+            departure?std::optional<Eigen::Vector3d>(departure->rpy):std::nullopt};
         if (search_result==ASTAR_RET::INIT_START_OCCUPIED)
           return {DetourSearchStatus::StartEndpointOccupied,{}};
         if (search_result==ASTAR_RET::INIT_TARGET_OCCUPIED)
@@ -538,11 +604,20 @@ namespace scan_planner
       auto measured_guidance=measuredReferenceForwardApproach(local_reference_,
           grid_map_->getResolution(),occupancy,start_vel,heading_contract.measured_yaw,
           local_reference_has_projection_connector_,local_reference_support_.get(),grid_map_->collisionFrame());
+      // Repair an impossible stationary turn even when the straight reference
+      // itself is clear at its tangent. Without this check A* is never called
+      // and the optimizer repeatedly rediscovers the same blocked first turn.
+      const OccupancyQuery departure_occupancy=[&](const Eigen::Vector3d& p,double yaw) {
+        const int state=occupancy(p,yaw);
+        if(state!=0 || !measured_departure || !measured_departure->entry_occupancy ||
+           (p-start_pt).squaredNorm()>1e-18)return state;
+        return measured_departure->entry_occupancy(yaw);
+      };
       bool reference_ready=buildCollisionAwareReference(measured_guidance, grid_map_->getResolution(),
-          occupancy, search, collision_aware_reference, seed_reason, reference_detour_anchor_margin_);
+          departure_occupancy, search, collision_aware_reference, seed_reason, detour_margin);
       if(!reference_ready) {
         const auto recovery=tryModelReferenceInitializer(*grid_map_,local_reference_support_,
-            std::atomic_load(&solve_budget_),measured_guidance,occupancy,search,seed_reason,
+            std::atomic_load(&solve_budget_),measured_guidance,departure_occupancy,search,seed_reason,
             bspline_optimizer_rebound_->a_star_->lastSearchReason(),collision_aware_reference,
             seed_reason,reference_detour_anchor_margin_);
         reference_ready=recovery.accepted;
@@ -575,9 +650,12 @@ namespace scan_planner
         return false;
       }
       attempt_detour_seed_=collision_aware_reference;
+      if(seed_reason=="reference_detour_ready")RCLCPP_INFO(node_->get_logger(),
+          "NativeReferenceDetour level=%d anchor_margin_m=%.3f soft_margin_m=%.3f points=%zu; native hard envelope unchanged",
+          level_detour,detour_margin,level_detour?clearance.distance:0.,collision_aware_reference.size());
       DiscreteReference local_path;
       local_path.set(collision_aware_reference);
-      const auto seed = sampleReferenceSeed(local_path, pp_.max_vel_, pp_.max_acc_,
+      const auto seed = sampleReferenceSeed(local_path, pp_.cruise_vel_, pp_.cruise_acc_,
                                             start_vel.norm(), local_target_vel.norm(), pp_.ctrl_pt_dist);
       point_set = seed.samples;
       ts = seed.dt;
@@ -764,7 +842,16 @@ namespace scan_planner
     t_start = std::chrono::steady_clock::now();
 
     /*** STEP 2: OPTIMIZE ***/
+    const Eigen::MatrixXd forward_seed=local_reference_forward_bend_?ctrl_pts:Eigen::MatrixXd{};
     bool flag_step_1_success = bspline_optimizer_rebound_->BsplineOptimizeTrajRebound(ctrl_pts, ts);
+    if(!flag_step_1_success&&local_reference_forward_bend_&&solveAllowed(solve_budget_)) {
+      flag_step_1_success=restoreForwardDetourSeed(ctrl_pts,forward_seed,ts,grid_map_->getResolution(),
+        attempt_heading_contract_,solve_budget_,[this](const Eigen::Vector3d& p,double yaw){
+          return grid_map_->getPlanningInflateOccupancy(p,yaw);
+        });
+      if(flag_step_1_success)
+        RCLCPP_INFO(node_->get_logger(),"Forward detour: retain native collision-free seed after rejected refinement");
+    }
     cout << "first_optimize_step_success=" << flag_step_1_success << endl;
     if (!solveAllowed(solve_budget_)) return false;
     if (!flag_step_1_success)
@@ -880,6 +967,11 @@ namespace scan_planner
     if (!flag_step_2_success || !checkDynamicFeasibility(pos))
     {
       last_failure_phase_="failed_dynamics";
+      if (!flag_step_2_success && last_timing_result_.reason=="interior_refinement_failed") {
+        const auto& phase=bspline_optimizer_rebound_->lastFailurePhase();
+        if (phase=="failed_final_collision" || phase=="waiting_observed_space" || phase=="failed_curve_validation")
+          last_failure_phase_=phase;
+      }
       printf("\033[34mThis refined trajectory is unsafe or dynamically infeasible. Skip publishing it.\n\033[0m");
       continuous_failures_count_++;
       return false;
@@ -961,12 +1053,14 @@ namespace scan_planner
         soft_clearance.reason=="publication_budget_reserved")
       RCLCPP_INFO(node_->get_logger(),
           "NativeSoftClearance changed=%d reason=%s work_ms=%.3f queries=%zu sections=%zu candidates=%zu "
-          "side_penalty=%.6f->%.6f min_side_m=%.6f->%.6f curvature_penalty=%.6f->%.6f max_shift_m=%.6f; baseline_preserved_on_failure",
+          "side_penalty=%.6f->%.6f min_side_m=%.6f->%.6f curvature_penalty=%.6f->%.6f max_shift_m=%.6f "
+          "reject_curvature=%zu reject_clearance=%zu reject_admission=%zu; baseline_preserved_on_failure",
           soft_clearance.changed,soft_clearance.reason.c_str(),soft_clearance.elapsed_ms,
           soft_clearance.queries,soft_clearance.sections,soft_clearance.candidates,
           soft_clearance.initial_penalty,soft_clearance.final_penalty,
           soft_clearance.initial_minimum_side_margin,soft_clearance.final_minimum_side_margin,
-          soft_clearance.initial_curvature_penalty,soft_clearance.final_curvature_penalty,soft_clearance.maximum_shift);
+          soft_clearance.initial_curvature_penalty,soft_clearance.final_curvature_penalty,soft_clearance.maximum_shift,
+          soft_clearance.curvature_rejections,soft_clearance.clearance_rejections,soft_clearance.admission_rejections);
 
     t_refine = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
 

@@ -20,7 +20,7 @@ MC 测得超速会锁存停止，但软件无法保证网络断开或主机故�
 ## 直接使用 RViz
 
 ```bash
-cd /home/dndx/d1max_nav_ws
+cd /home/dndx/d1max/nav_ws
 scripts/navigation/start_navigation.sh start --mode sim
 scripts/navigation/start_navigation.sh status
 scripts/navigation/start_navigation.sh stop
@@ -159,7 +159,7 @@ SDK 桥正常运行时，指令中断 250 ms 会触发停止；失去健康条�
 ```bash
 source install/setup.bash
 export RMW_IMPLEMENTATION=rmw_zenoh_cpp ROS_DOMAIN_ID=24
-export ZENOH_SESSION_CONFIG_URI=/home/dndx/d1max_nav_ws/src/d1max_navigation/config/zenoh-offline-session.json5
+export ZENOH_SESSION_CONFIG_URI=/home/dndx/d1max/nav_ws/src/d1max_navigation/config/zenoh-offline-session.json5
 ros2 run d1max_navigation verify_navigation --exercise-sim
 ```
 

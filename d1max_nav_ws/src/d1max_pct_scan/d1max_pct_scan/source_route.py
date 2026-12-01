@@ -257,10 +257,11 @@ def original_stair_record_lineage(manifest_path, manifest, source_count):
 class SourceSupport:
     """Bounded source-return proximity audit, not traversability certification."""
     def __init__(self, points_by_label, source_map_sha256, *, radius_m=.12, stair_mapping=None,
-                 raw_stair_evidence=None, raw_stair_evidence_sha256=''):
+                 raw_stair_evidence=None, raw_stair_evidence_sha256='', stair_collision_geometry=None):
         if not _digest(source_map_sha256) or not .01 <= radius_m <= .3:
             raise ValueError('source_support_provenance_invalid')
         self.source_hash, self.radius = source_map_sha256, float(radius_m)
+        self.stair_collision_geometry = stair_collision_geometry
         if stair_mapping is not None and stair_mapping.source_hash != source_map_sha256:
             raise ValueError('source_support_stair_mapping_hash_mismatch')
         self.stair_mapping = stair_mapping
@@ -343,7 +344,7 @@ class SourceRouteBuilder:
             conditioning_sha256=conditioning_sha256, tomogram_sha256=tomogram_sha256)
 
     @classmethod
-    def from_artifacts(cls, manifest_path, tomogram, bridge):
+    def from_artifacts(cls, manifest_path, tomogram, bridge, *, reference_support=False):
         if getattr(bridge,'projection_kind',None) == 'source_identity':
             from .source_identity import identity_builder
             return identity_builder(manifest_path,tomogram,bridge)
@@ -393,10 +394,18 @@ class SourceRouteBuilder:
             by_label[label] = np.concatenate((stair, by_label[floor]))
         from .navigation_map_package import load_parametric_stair_model
         stair_model, stair_model_hash, _ = load_parametric_stair_model(final_path, final)
+        # The reference provider also needs the measured wall extents. Derive
+        # them here while the verified original XYZ and its row order are live.
+        stair_collision_geometry = None
+        if reference_support and stair_model is not None:
+            from .stair_collision_boundaries import measured_stair_boundaries
+            stair_collision_geometry = measured_stair_boundaries(
+                stair_model, stair_model_hash, xyz, tomogram.resolution)
         return cls(bridge=bridge, source_map_sha256=final['source_sha256'],
             conditioning_sha256=digest_file(final_path), tomogram_sha256=tomogram.sha256,
             support=SourceSupport(by_label, final['source_sha256'], stair_mapping=stair_mapping,
-                raw_stair_evidence=raw_stair,raw_stair_evidence_sha256=raw_stair_hash),
+                raw_stair_evidence=raw_stair,raw_stair_evidence_sha256=raw_stair_hash,
+                stair_collision_geometry=stair_collision_geometry),
             stair_model=stair_model, stair_model_sha256=stair_model_hash)
 
     def _planning_ground(self, points, labels):

@@ -130,3 +130,45 @@ def test_authoritative_switching_goal_is_not_reported_as_idle():
     status = owner('B', 'switching_goal')
     status['root_status'] = 'IDLE'
     assert tree_presentation(status)['label'] == '切换目标'
+
+
+def test_manual_takeover_result_is_decoded_but_does_not_fabricate_task_owner(monkeypatch,tmp_path):
+    node, acceptance=view(monkeypatch,tmp_path)
+    terminal=Future()
+    live_view.LiveView.commit_goal(node,None)
+    acceptance.set_result(Mock(accepted=True,get_result_async=Mock(return_value=terminal)))
+    feedback=node.navigate_client.send_goal_async.call_args.kwargs['feedback_callback']
+    feedback(SimpleNamespace(feedback=SimpleNamespace(task_id='B')))
+    node.bt_state=owner('B','canceled')
+    node.bt_state.update(reason='sdk_manual_takeover',root_status='IDLE',
+        result_outcome='canceled',result_action_status='aborted')
+    terminal.set_result(SimpleNamespace(status=6,result=SimpleNamespace(
+        schema_version=2,success=False,reason='sdk_manual_takeover')))
+    assert not node.goal_request_active
+    assert node.goal_request_result['outcome']=='canceled'
+    assert node.goal_request_result['action_status']=='aborted'
+    assert node.goal_request_result['task_id']=='B'
+    assert render(node)['behavior_tree']['label']=='已手动接管'
+    node.navigate_client.send_goal_async.assert_called_once()
+
+
+def test_late_manual_takeover_result_never_overwrites_replacement_goal(monkeypatch,tmp_path):
+    node,first=view(monkeypatch,tmp_path)
+    second,old_terminal,new_terminal=Future(),Future(),Future()
+    node.navigate_client.send_goal_async.side_effect=[first,second]
+    live_view.LiveView.commit_goal(node,None)
+    first.set_result(Mock(accepted=True,get_result_async=Mock(return_value=old_terminal)))
+    live_view.LiveView.commit_goal(node,None)
+    second.set_result(Mock(accepted=True,get_result_async=Mock(return_value=new_terminal)))
+    feedback=node.navigate_client.send_goal_async.call_args.kwargs['feedback_callback']
+    feedback(SimpleNamespace(feedback=SimpleNamespace(task_id='new')))
+    node.bt_state=owner('new','running')
+    old_terminal.set_result(SimpleNamespace(status=6,result=SimpleNamespace(
+        schema_version=2,success=False,reason='sdk_manual_takeover')))
+    assert node.goal_request_active and node.goal_request_result is None
+    assert render(node)['behavior_tree']['label']=='执行任务'
+    new_terminal.set_result(SimpleNamespace(status=6,result=SimpleNamespace(
+        schema_version=2,success=False,reason='no_route')))
+    assert node.goal_request_result['task_id']=='new'
+    assert node.goal_request_result['outcome']=='failed'
+    assert not node.goal_request_active

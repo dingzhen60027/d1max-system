@@ -4,16 +4,63 @@ import json
 from pathlib import Path
 import pytest
 from d1max_pct_scan.execution_timing import (
-    OPERATOR_BASIS, validate_runtime_profile, validate_sdk_input_mapping,
+    OPERATOR_BASIS, RUNTIME_BASIS, validate_runtime_profile, validate_sdk_input_mapping,
     validate_stationary)
 from d1max_pct_scan.braking_model import load_model
 from d1max_pct_scan.tracking_profile import load as load_tracking
 
 CONFIG=Path(__file__).resolve().parents[1]/'config'
+FIXTURES=Path(__file__).resolve().parent/'fixtures'
 
 
 def profile():
+    """The archived operator V4 profile. Its writer contract is still supported."""
+    return json.loads((FIXTURES/'runtime_motion_profile_v4_operator.json').read_text())
+
+
+def default_profile():
     return json.loads((CONFIG/'runtime_motion_profile.json').read_text())
+
+
+def linear_candidate_profile():
+    """Linear-basis candidate: needs a low-input calibration run before selection."""
+    return json.loads((FIXTURES/'runtime_motion_profile_linear_candidate.json').read_text())
+
+
+def test_default_profile_keeps_operator_v4_writer_contract():
+    """Low-input response is unmeasured, so the field-proven V4 map stays selected."""
+    record,operator=default_profile(),profile()
+    assert record['parameter_basis']==OPERATOR_BASIS
+    assert record['sdk_input_mapping']==operator['sdk_input_mapping']
+    for key,value in operator['measurements'].items():
+        assert record['measurements'][key]==value
+    coverage=record['provenance']['actuation_calibration']['coverage']
+    assert 'UNMEASURED' in coverage and 'linear_candidate' in coverage
+    # Measured lag only adds new fields; the writer's existing fields are unchanged.
+    lag=record['provenance']['actuation_calibration']['lag']
+    assert record['measurements']['forward_response_delay_s']==lag['forward_delay_s']
+    assert record['measurements']['forward_response_time_constant_s']==lag['forward_time_constant_s']
+    assert validate_runtime_profile(record)['physical_acceptance_verified'] is False
+
+
+def test_linear_candidate_maps_si_commands_through_measured_linear_scales(tmp_path):
+    record=linear_candidate_profile()
+    assert record['parameter_basis']==RUNTIME_BASIS
+    assert 'sdk_input_mapping' not in record
+    assert validate_sdk_input_mapping(record) is None
+    assert validate_runtime_profile(record)['physical_acceptance_verified'] is False
+    measurements=record['measurements']
+    calibration=record['provenance']['actuation_calibration']
+    # The writer divides by these scales; they must be the fitted gains, not nominal values.
+    assert measurements['forward_scale_mps']==calibration['forward']['gain_mps_per_unit_input']
+    assert measurements['yaw_scale_radps']==calibration['yaw']['gain_radps_per_unit_input']
+    assert calibration['tool'].endswith('tools/diagnostics/actuation_calibration.py')
+    # One speed limit for planner, tracker and writer; its SDK image stays inside the SDK range.
+    assert 0<measurements['max_speed_mps']/measurements['forward_scale_mps']<1
+    assert 0<measurements['max_yaw_radps']/measurements['yaw_scale_radps']<1
+    path=tmp_path/'profile.json';path.write_text(json.dumps(record))
+    model=load_model(path,hashlib.sha256(path.read_bytes()).hexdigest(),'live')
+    assert model['parameter_basis']==RUNTIME_BASIS
 
 
 def legacy_v3_profile():

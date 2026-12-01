@@ -116,7 +116,7 @@ class LocalFollower {
     else if(!finite(d.age_s)||d.age_s<-.02)d.failure="proof_time_invalid";
     else if(v.remaining_curve&&!v.whole_curve&&!core_.remainingProofCovers(
         v.checked_from_time,v.valid_start_time,v.valid_start_arc_length,
-        v.checked_to_time,v.curve_duration,v.reverse_margin_m))d.failure="remaining_curve_coverage";
+        v.checked_to_time,v.curve_duration,v.reverse_margin_m,collisionPrefixProof(v)))d.failure="remaining_curve_coverage";
     else if(!collisionStateReady(v,now,false))d.failure="proof_contract_mismatch";
     return d;
   }
@@ -564,6 +564,11 @@ class LocalFollower {
       }
       return d;
     }
+    // Apply only the latest accepted exact-curve SCAN state. Candidates never
+    // change the incumbent's executable range; a later complete clear verdict
+    // removes this range without touching command derivative history.
+    core_.setCollisionPrefix(collisionPrefixProof(*active_proof_)?
+      std::optional<double>(active_proof_->checked_to_time):std::nullopt);
     if(needsGoalYawProof()&&!goalYawProofReady(now)) {
       // SCAN already checks this explicit final rotation. Consume its current
       // typed verdict instead of treating a straight-path proof as proof of an
@@ -611,7 +616,7 @@ class LocalFollower {
     const bool pose_at_goal=atGoalPose();
     s.at_goal=authorized&&s.ready&&!core_.holding()&&pose_at_goal&&measuredSettled();
     const bool waiting_replan=core_.reason()=="local_segment_finished_waiting_replan"||
-      core_.reason()=="braking_envelope_reentry_required";
+      core_.reason()=="braking_envelope_reentry_required"||core_.reason()=="collision_prefix_waiting_replan";
     const bool waiting_goal_yaw=needsGoalYawProof()&&!goalYawProofReady(now);
     s.request_stop=s.at_goal||retired_;s.software_retired=retired_;
     s.holding=!s.ready||core_.holding()||waiting_replan||waiting_goal_yaw||waiting_authority;
@@ -752,13 +757,18 @@ class LocalFollower {
   // wire discriminator, never an infinite deadline. Original sample times
   // remain evidence; Native owns separate input/process health, while this
   // controller still enforces current measured-body and task authority.
+  static bool collisionPrefixProof(const wire::TrajectoryValidation& v) {
+    return v.valid&&v.remaining_curve&&!v.whole_curve&&v.reason=="occupied_ahead_replanning"&&
+      finite(v.checked_to_time)&&finite(v.curve_duration)&&v.checked_to_time<v.curve_duration;
+  }
   bool collisionStateReady(const wire::TrajectoryValidation& v,double now,bool entry)const {
     const double begin=seconds(v.check_begin),end=seconds(v.check_end);
     const auto canonical=[](const auto& t){return t.sec>=0&&t.nanosec<1000000000U;};
+    const bool prefix=!entry&&collisionPrefixProof(v);
     const bool coverage=entry?(v.whole_curve&&!v.remaining_curve&&v.checked_from_time==0.):
       ((v.whole_curve&&!v.remaining_curve)||(v.remaining_curve&&!v.whole_curve&&
        core_.remainingProofCovers(v.checked_from_time,v.valid_start_time,v.valid_start_arc_length,
-         v.checked_to_time,v.curve_duration,v.reverse_margin_m)));
+         v.checked_to_time,v.curve_duration,v.reverse_margin_m,prefix)));
     return v.valid&&coverage&&v.transport_mode==mode_&&v.frame_id==config_.planning_frame&&
       v.collision_policy==config_.trajectory_geometry_policy&&v.map_snapshot_revision>0&&v.sequence>0&&
       canonical(v.source_stamp)&&canonical(v.check_begin)&&canonical(v.check_end)&&
@@ -770,7 +780,8 @@ class LocalFollower {
       v.checked_from_time<=v.valid_start_time&&v.valid_start_time<=v.checked_to_time&&
       v.curve_duration>0.&&v.curve_duration<=120.&&
       v.checked_from_time>=0.&&v.checked_to_time>v.checked_from_time&&
-      std::abs(v.checked_to_time-v.curve_duration)<=1e-6;
+      (prefix?v.checked_to_time<v.curve_duration:std::abs(v.checked_to_time-v.curve_duration)<=1e-6)&&
+      (v.reason!="occupied_ahead_replanning"||prefix);
   }
   bool currentGeometryReady(double now)const {
     if(!active_||!active_proof_||!active_proposal_||active_proof_->version!=*active_||
@@ -779,7 +790,7 @@ class LocalFollower {
     return collisionStateReady(*active_proof_,now,false);
   }
   bool atGoalPosition()const {
-    if(!active_proposal_)return false;
+    if(!active_proposal_||(active_proof_&&collisionPrefixProof(*active_proof_)))return false;
     const auto& p=active_proposal_->goal_position;
     const auto& actual=core_.odometry().position;
     return std::hypot(p.x-actual.x(),p.y-actual.y())<=config_.goal_tolerance&&

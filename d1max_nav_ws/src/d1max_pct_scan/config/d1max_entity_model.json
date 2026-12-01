@@ -648,7 +648,7 @@
         0.08741095662117004
       ],
       "dimensions": [],
-      "mesh_path": "/home/dndx/智元四足机器人D1 Max二次开发文档资料包v0.1.0/d1max_ros2/urdf_ws/src/max_description/meshes/BASE_LINK.STL",
+      "mesh_path": "/home/dndx/d1max/platform/d1max_ros2/urdf_ws/src/max_description/meshes/BASE_LINK.STL",
       "mesh_sha256": "9ab81ddedd0bd423fb1292f652162842bee3c80a7138e630516aa4a05917ebd3",
       "scale": [
         1.0,
@@ -681,7 +681,7 @@
         0.004199889954179525
       ],
       "dimensions": [],
-      "mesh_path": "/home/dndx/智元四足机器人D1 Max二次开发文档资料包v0.1.0/d1max_ros2/urdf_ws/src/max_description/meshes/IMU_ICM42688_LINK.STL",
+      "mesh_path": "/home/dndx/d1max/platform/d1max_ros2/urdf_ws/src/max_description/meshes/IMU_ICM42688_LINK.STL",
       "mesh_sha256": "33997657c66f01a51e08ce8bb8d8f4abcceaf9435c918822905f5ad8abf3116b",
       "scale": [
         1.0,
@@ -714,7 +714,7 @@
         0.008199881762266159
       ],
       "dimensions": [],
-      "mesh_path": "/home/dndx/智元四足机器人D1 Max二次开发文档资料包v0.1.0/d1max_ros2/urdf_ws/src/max_description/meshes/IMU_LUA300C_LINK.STL",
+      "mesh_path": "/home/dndx/d1max/platform/d1max_ros2/urdf_ws/src/max_description/meshes/IMU_LUA300C_LINK.STL",
       "mesh_sha256": "0e41e7e40ea340928fd0f7cbf8b3bb082c91ae820a1ed904284f1aa46905ef97",
       "scale": [
         1.0,
@@ -747,7 +747,7 @@
         0.06265506148338318
       ],
       "dimensions": [],
-      "mesh_path": "/home/dndx/智元四足机器人D1 Max二次开发文档资料包v0.1.0/d1max_ros2/urdf_ws/src/max_description/meshes/F_AIRY_LINK.STL",
+      "mesh_path": "/home/dndx/d1max/platform/d1max_ros2/urdf_ws/src/max_description/meshes/F_AIRY_LINK.STL",
       "mesh_sha256": "e5e6ed05836be7b01b187ddce82bcb3242ba81a6f579d46cc0e0bc49f74e38af",
       "scale": [
         1.0,
@@ -780,7 +780,7 @@
         0.009014037437736988
       ],
       "dimensions": [],
-      "mesh_path": "/home/dndx/智元四足机器人D1 Max二次开发文档资料包v0.1.0/d1max_ros2/urdf_ws/src/max_description/meshes/F_IMX415_LINK.STL",
+      "mesh_path": "/home/dndx/d1max/platform/d1max_ros2/urdf_ws/src/max_description/meshes/F_IMX415_LINK.STL",
       "mesh_sha256": "91b70883ec1d470a2f8757afa524bab1fb8651333e740debae6312168e3ad94a",
       "scale": [
         1.0,
@@ -813,7 +813,7 @@
         0.01674978993833065
       ],
       "dimensions": [],
-      "mesh_path": "/home/dndx/智元四足机器人D1 Max二次开发文档资料包v0.1.0/d1max_ros2/urdf_ws/src/max_description/meshes/FAR_LIHGT_LINK.STL",
+      "mesh_path": "/home/dndx/d1max/platform/d1max_ros2/urdf_ws/src/max_description/meshes/FAR_LIHGT_LINK.STL",
       "mesh_sha256": "ebe5fa6dc310ee3042b1c318b35d15f0d293e7fbf092d710a0bf81ef418a1ecf",
       "scale": [
         1.0,
@@ -846,7 +846,7 @@
         0.016750220209360123
       ],
       "dimensions": [],
-      "mesh_path": "/home/dndx/智元四足机器人D1 Max二次开发文档资料包v0.1.0/d1max_ros2/urdf_ws/src/max_description/meshes/FBL_LIHGT_LINK.STL",
+      "mesh_path": "/home/dndx/d1max/platform/d1max_ros2/urdf_ws/src/max_description/meshes/FBL_LIHGT_LINK.STL",
       "mesh_sha256": "659bb67f54974e5db1dc06c671e591ab667f7a35a305e54310d3733615920c78",
       "scale": [
         1.0,
@@ -879,7 +879,7 @@
         0.06265506148338318
       ],
       "dimensions": [],
-      "mesh_path": "/home/dndx/智元四足机器人D1 Max二次开发文档资料包v0.1.0/d1max_ros2/urdf_ws/src/max_description/meshes/R_AIRY_LINK.STL",
+      "mesh_path": "/home/dndx/d1max/platform/d1max_ros2/urdf_ws/src/max_description/meshes/R_AIRY_LINK.STL",
       "mesh_sha256": "8d5663cf1872edbea4b0f9bbceb00f75545fd339e986f41461e691836a024a2f",
       "scale": [
         1.0,
@@ -912,7 +912,7 @@
         0.009014028124511242
       ],
       "dimensions": [],
-      "mesh_path": "/home/dndx/智元四足机器人D1 Max二次开发文档资料包v0.1.0/d1max_ros2/urdf_ws/src/max_description/meshes/R_IMX415_LINK.STL",
+      "mesh_path": "/home/dndx/d1max/platform/d1max_ros2/urdf_ws/src/max_description/meshes/R_IMX415_LINK.STL",
       "mesh_sha256": "30a3095efed21ab2ba90bb38d63f251ef6c636a65ad6e6db0f165b60db017838",
       "scale": [
         1.0,
@@ -945,7 +945,7 @@
         0.016750216484069824
       ],
       "dimensions": [],
-      "mesh_path": "/home/dndx/智元四足机器人D1 Max二次开发文档资料包v0.1.0/d1max_ros2/urdf_ws/src/max_description/meshes/RAR_LIHGT_LINK.STL",
+      "mesh_path": "/home/dndx/d1max/platform/d1max_ros2/urdf_ws/src/max_description/meshes/RAR_LIHGT_LINK.STL",
       "mesh_sha256": "de0e54cb8107d5512be44cc2e76231bf828a592136055f7b33c4860a00e19215",
       "scale": [
         1.0,
@@ -978,7 +978,7 @@
         0.016749786213040352
       ],
       "dimensions": [],
-      "mesh_path": "/home/dndx/智元四足机器人D1 Max二次开发文档资料包v0.1.0/d1max_ros2/urdf_ws/src/max_description/meshes/RBL_LIHGT_LINK.STL",
+      "mesh_path": "/home/dndx/d1max/platform/d1max_ros2/urdf_ws/src/max_description/meshes/RBL_LIHGT_LINK.STL",
       "mesh_sha256": "0d3f0d415b25368af74297e0cd1f365ac1a716e0a6f65101d336f3ad9484ab00",
       "scale": [
         1.0,
@@ -1011,7 +1011,7 @@
         0.008999999612569809
       ],
       "dimensions": [],
-      "mesh_path": "/home/dndx/智元四足机器人D1 Max二次开发文档资料包v0.1.0/d1max_ros2/urdf_ws/src/max_description/meshes/FAR_RADARA22_LINK.STL",
+      "mesh_path": "/home/dndx/d1max/platform/d1max_ros2/urdf_ws/src/max_description/meshes/FAR_RADARA22_LINK.STL",
       "mesh_sha256": "570f5b43cc5422e42facd639333cf46262c7c4def7bfb9e54be2651ec3a369d0",
       "scale": [
         1.0,
@@ -1044,7 +1044,7 @@
         0.008999999612569809
       ],
       "dimensions": [],
-      "mesh_path": "/home/dndx/智元四足机器人D1 Max二次开发文档资料包v0.1.0/d1max_ros2/urdf_ws/src/max_description/meshes/FBL_RADARA22_LINK.STL",
+      "mesh_path": "/home/dndx/d1max/platform/d1max_ros2/urdf_ws/src/max_description/meshes/FBL_RADARA22_LINK.STL",
       "mesh_sha256": "853df3ddd6187f5a724e029a6fa7b5f734159742508cc1205b500aaec891babc",
       "scale": [
         1.0,
@@ -1077,7 +1077,7 @@
         0.042093586176633835
       ],
       "dimensions": [],
-      "mesh_path": "/home/dndx/智元四足机器人D1 Max二次开发文档资料包v0.1.0/d1max_ros2/urdf_ws/src/max_description/meshes/FAR_ABAD_LINK.STL",
+      "mesh_path": "/home/dndx/d1max/platform/d1max_ros2/urdf_ws/src/max_description/meshes/FAR_ABAD_LINK.STL",
       "mesh_sha256": "4070ad0055318d678c986adf3128065e0ba8e8062ac92512162605cc46c86dde",
       "scale": [
         1.0,
@@ -1110,7 +1110,7 @@
         0.048500001430511475
       ],
       "dimensions": [],
-      "mesh_path": "/home/dndx/智元四足机器人D1 Max二次开发文档资料包v0.1.0/d1max_ros2/urdf_ws/src/max_description/meshes/FAR_HIP_LINK.STL",
+      "mesh_path": "/home/dndx/d1max/platform/d1max_ros2/urdf_ws/src/max_description/meshes/FAR_HIP_LINK.STL",
       "mesh_sha256": "3a62da454115da40c627874f22557b12c07d7fe0b703248bae2be13273aecf81",
       "scale": [
         1.0,
@@ -1143,7 +1143,7 @@
         0.05000000074505806
       ],
       "dimensions": [],
-      "mesh_path": "/home/dndx/智元四足机器人D1 Max二次开发文档资料包v0.1.0/d1max_ros2/urdf_ws/src/max_description/meshes/FAR_KNEE_LINK.STL",
+      "mesh_path": "/home/dndx/d1max/platform/d1max_ros2/urdf_ws/src/max_description/meshes/FAR_KNEE_LINK.STL",
       "mesh_sha256": "47708f09c0ee217c8082bf732ce6a88e9f816dcb4aa787f92e1e832415959a60",
       "scale": [
         1.0,
@@ -1176,7 +1176,7 @@
         0.09595812857151031
       ],
       "dimensions": [],
-      "mesh_path": "/home/dndx/智元四足机器人D1 Max二次开发文档资料包v0.1.0/d1max_ros2/urdf_ws/src/max_description/meshes/FAR_FOOT_LINK.STL",
+      "mesh_path": "/home/dndx/d1max/platform/d1max_ros2/urdf_ws/src/max_description/meshes/FAR_FOOT_LINK.STL",
       "mesh_sha256": "243fb67e514f88a832cc79d3c66d003cd6f6f7a91ca8702e164bd9baa1e5819d",
       "scale": [
         1.0,
@@ -1209,7 +1209,7 @@
         0.04209256172180176
       ],
       "dimensions": [],
-      "mesh_path": "/home/dndx/智元四足机器人D1 Max二次开发文档资料包v0.1.0/d1max_ros2/urdf_ws/src/max_description/meshes/FBL_ABAD_LINK.STL",
+      "mesh_path": "/home/dndx/d1max/platform/d1max_ros2/urdf_ws/src/max_description/meshes/FBL_ABAD_LINK.STL",
       "mesh_sha256": "fc680650f3d3190ba0631428b221921dab9570411a5fa67bc39cedefae661bda",
       "scale": [
         1.0,
@@ -1242,7 +1242,7 @@
         0.048500001430511475
       ],
       "dimensions": [],
-      "mesh_path": "/home/dndx/智元四足机器人D1 Max二次开发文档资料包v0.1.0/d1max_ros2/urdf_ws/src/max_description/meshes/FBL_HIP_LINK.STL",
+      "mesh_path": "/home/dndx/d1max/platform/d1max_ros2/urdf_ws/src/max_description/meshes/FBL_HIP_LINK.STL",
       "mesh_sha256": "c71f433239987927f4f9bc554a9b8841fb9af014023a3d646ac743a790677019",
       "scale": [
         1.0,
@@ -1275,7 +1275,7 @@
         0.05000000074505806
       ],
       "dimensions": [],
-      "mesh_path": "/home/dndx/智元四足机器人D1 Max二次开发文档资料包v0.1.0/d1max_ros2/urdf_ws/src/max_description/meshes/FBL_KNEE_LINK.STL",
+      "mesh_path": "/home/dndx/d1max/platform/d1max_ros2/urdf_ws/src/max_description/meshes/FBL_KNEE_LINK.STL",
       "mesh_sha256": "4fc15f27981b2c12a88af3d77cc70f878049009114164131341dd245c24ff8ea",
       "scale": [
         1.0,
@@ -1308,7 +1308,7 @@
         0.09595812857151031
       ],
       "dimensions": [],
-      "mesh_path": "/home/dndx/智元四足机器人D1 Max二次开发文档资料包v0.1.0/d1max_ros2/urdf_ws/src/max_description/meshes/FBL_FOOT_LINK.STL",
+      "mesh_path": "/home/dndx/d1max/platform/d1max_ros2/urdf_ws/src/max_description/meshes/FBL_FOOT_LINK.STL",
       "mesh_sha256": "a594bf630cb57e228140eb3a20fd712f7c65791fdbdee84855453efb0b5cce1d",
       "scale": [
         1.0,
@@ -1341,7 +1341,7 @@
         0.042093586176633835
       ],
       "dimensions": [],
-      "mesh_path": "/home/dndx/智元四足机器人D1 Max二次开发文档资料包v0.1.0/d1max_ros2/urdf_ws/src/max_description/meshes/RAR_ABAD_LINK.STL",
+      "mesh_path": "/home/dndx/d1max/platform/d1max_ros2/urdf_ws/src/max_description/meshes/RAR_ABAD_LINK.STL",
       "mesh_sha256": "cef591feb0b1468f1e75152f8b55bca5352e6a8270a27b49517019a20d121d47",
       "scale": [
         1.0,
@@ -1374,7 +1374,7 @@
         0.048500001430511475
       ],
       "dimensions": [],
-      "mesh_path": "/home/dndx/智元四足机器人D1 Max二次开发文档资料包v0.1.0/d1max_ros2/urdf_ws/src/max_description/meshes/RAR_HIP_LINK.STL",
+      "mesh_path": "/home/dndx/d1max/platform/d1max_ros2/urdf_ws/src/max_description/meshes/RAR_HIP_LINK.STL",
       "mesh_sha256": "5246ad50e70f560b21749e573ce24a0e5535899e6bf6be0444168c7b3712d8e3",
       "scale": [
         1.0,
@@ -1407,7 +1407,7 @@
         0.05000000074505806
       ],
       "dimensions": [],
-      "mesh_path": "/home/dndx/智元四足机器人D1 Max二次开发文档资料包v0.1.0/d1max_ros2/urdf_ws/src/max_description/meshes/RAR_KNEE_LINK.STL",
+      "mesh_path": "/home/dndx/d1max/platform/d1max_ros2/urdf_ws/src/max_description/meshes/RAR_KNEE_LINK.STL",
       "mesh_sha256": "27a70b31613160edcc5f1b94a70c9084b03cffd0115a46d5e7f54d9232827b46",
       "scale": [
         1.0,
@@ -1440,7 +1440,7 @@
         0.09595812857151031
       ],
       "dimensions": [],
-      "mesh_path": "/home/dndx/智元四足机器人D1 Max二次开发文档资料包v0.1.0/d1max_ros2/urdf_ws/src/max_description/meshes/RAR_FOOT_LINK.STL",
+      "mesh_path": "/home/dndx/d1max/platform/d1max_ros2/urdf_ws/src/max_description/meshes/RAR_FOOT_LINK.STL",
       "mesh_sha256": "243fb67e514f88a832cc79d3c66d003cd6f6f7a91ca8702e164bd9baa1e5819d",
       "scale": [
         1.0,
@@ -1473,7 +1473,7 @@
         0.042093586176633835
       ],
       "dimensions": [],
-      "mesh_path": "/home/dndx/智元四足机器人D1 Max二次开发文档资料包v0.1.0/d1max_ros2/urdf_ws/src/max_description/meshes/RBL_ABAD_LINK.STL",
+      "mesh_path": "/home/dndx/d1max/platform/d1max_ros2/urdf_ws/src/max_description/meshes/RBL_ABAD_LINK.STL",
       "mesh_sha256": "c745d9c025ff80054112f5f589c339855af0ac2184974a32f28f67afbf8f93d4",
       "scale": [
         1.0,
@@ -1506,7 +1506,7 @@
         0.048500001430511475
       ],
       "dimensions": [],
-      "mesh_path": "/home/dndx/智元四足机器人D1 Max二次开发文档资料包v0.1.0/d1max_ros2/urdf_ws/src/max_description/meshes/RBL_HIP_LINK.STL",
+      "mesh_path": "/home/dndx/d1max/platform/d1max_ros2/urdf_ws/src/max_description/meshes/RBL_HIP_LINK.STL",
       "mesh_sha256": "1b30ab1e9c92338fd15b856bd5d69382549e0b5ae69bab95b3c8ed0f68bb9aff",
       "scale": [
         1.0,
@@ -1539,7 +1539,7 @@
         0.05000000074505806
       ],
       "dimensions": [],
-      "mesh_path": "/home/dndx/智元四足机器人D1 Max二次开发文档资料包v0.1.0/d1max_ros2/urdf_ws/src/max_description/meshes/RBL_KNEE_LINK.STL",
+      "mesh_path": "/home/dndx/d1max/platform/d1max_ros2/urdf_ws/src/max_description/meshes/RBL_KNEE_LINK.STL",
       "mesh_sha256": "8572dc3ebbfda5a925be6babfe158e7a5e2aa56412288d1c30342ac8c70f0447",
       "scale": [
         1.0,
@@ -1572,7 +1572,7 @@
         0.09595812857151031
       ],
       "dimensions": [],
-      "mesh_path": "/home/dndx/智元四足机器人D1 Max二次开发文档资料包v0.1.0/d1max_ros2/urdf_ws/src/max_description/meshes/RBL_FOOT_LINK.STL",
+      "mesh_path": "/home/dndx/d1max/platform/d1max_ros2/urdf_ws/src/max_description/meshes/RBL_FOOT_LINK.STL",
       "mesh_sha256": "24d5bb07345ba0b6401c95328c764940a2ad767f7d11e40dfb7a4f8afaffe273",
       "scale": [
         1.0,
@@ -1581,7 +1581,7 @@
       ]
     }
   ],
-  "urdf_path": "/home/dndx/智元四足机器人D1 Max二次开发文档资料包v0.1.0/d1max_ros2/urdf_ws/src/max_description/urdf/max.urdf",
+  "urdf_path": "/home/dndx/d1max/platform/d1max_ros2/urdf_ws/src/max_description/urdf/max.urdf",
   "urdf_sha256": "d53b63b6026c97296a5dd42d0bf98c4781034c2871ed531b24218595017b20fe",
   "mesh_policy": "actual_triangle_first_surface_only",
   "uses_visual_geometry": false,

@@ -243,7 +243,7 @@ def _rmw_prefix():
         return os.environ['D1MAX_RMW_PREFIX']
     app = Path(os.environ.get('D1MAX_APP_ROOT') or
         str(Path(os.environ.get('D1MAX_VENDOR_ROOT') or
-            str(Path.home()/'智元四足机器人D1 Max二次开发文档资料包v0.1.0'))/'d1max_ros2'))
+            str(Path.home()/'d1max/platform'))/'d1max_ros2'))
     return str(app/'local/opt/ros/humble')
 
 

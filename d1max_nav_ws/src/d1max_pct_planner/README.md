@@ -169,14 +169,14 @@ python3 src/d1max_pct_planner/tools/benchmark_live_map.py --case crossfloor \
 
 可复现建图配置：[config/official_single_floor.yaml](config/official_single_floor.yaml)。
 运行/选点配置：[config/preview.yaml](config/preview.yaml)。
-完整实现、验收和局限：[官方流程接入说明](/home/dndx/d1max_nav_ws/docs/design/20260922_pct_official_workflow.md)。
+完整实现、验收和局限：[官方流程接入说明](/home/dndx/d1max/nav_ws/docs/design/20260922_pct_official_workflow.md)。
 
 这个入口只做全局路径，不运行模拟运动、SCAN 跟踪器或机器狗 SDK；不依赖里程计。与下文在线参考路径服务分离，使用独立 `/d1max/pct_preview/*` 话题和 localhost:7465 Zenoh，会话不会发到机器狗或原导航执行器。
 
 ```bash
-/home/dndx/d1max_nav_ws/scripts/planning/start_pct_preview.sh start
-/home/dndx/d1max_nav_ws/scripts/planning/start_pct_preview.sh status
-/home/dndx/d1max_nav_ws/scripts/planning/start_pct_preview.sh stop
+/home/dndx/d1max/nav_ws/scripts/planning/start_pct_preview.sh start
+/home/dndx/d1max/nav_ws/scripts/planning/start_pct_preview.sh status
+/home/dndx/d1max/nav_ws/scripts/planning/start_pct_preview.sh stop
 ```
 
 操作顺序：
@@ -206,10 +206,10 @@ python3 src/d1max_pct_planner/tools/benchmark_live_map.py --case crossfloor \
 
 历史记录：下面链接属于之前的旧单层适配/MoveIt 风格版本，不是本轮完整 tomography 验收，也不能用旧 18.453 m 路线证明新地图的长路线通过。本轮还发现该旧运行环境串载 ROS GTSAM；当前已隔离到编译对应的 bundled GTSAM 4.1.1，并在加载后核对实际库路径。
 
-- [隔离后台接口验收](/home/dndx/d1max_nav_ws/log/pct_preview/20260922_150653_732b52091496/isolated_validation/acceptance.json)
-- [隔离进程与私有端口清理记录](/home/dndx/d1max_nav_ws/log/pct_preview/20260922_150653_732b52091496/isolated_validation/runner_report.json)
+- [隔离后台接口验收](/home/dndx/d1max/nav_ws/log/pct_preview/20260922_150653_732b52091496/isolated_validation/acceptance.json)
+- [隔离进程与私有端口清理记录](/home/dndx/d1max/nav_ws/log/pct_preview/20260922_150653_732b52091496/isolated_validation/runner_report.json)
 
-运行中的 RViz 另行确认了手柄更新订阅、反馈发布、初始化服务客户端及兼容 QoS，日志确认初始化完成。最初对可操作窗口做完整自动验收时，坐标被并发拖动改变，因此该次全流程中断；随后改到私有端口完成后台验收，不继续抢占用户坐标。[实际窗口连接检查及中断记录](/home/dndx/d1max_nav_ws/log/pct_preview/20260922_150653_732b52091496/acceptance.json)。后台无 RViz 测试不冒充人工鼠标手感或实机导航验收；桌面截图接口拒绝访问，未声称取得实际窗口截图。
+运行中的 RViz 另行确认了手柄更新订阅、反馈发布、初始化服务客户端及兼容 QoS，日志确认初始化完成。最初对可操作窗口做完整自动验收时，坐标被并发拖动改变，因此该次全流程中断；随后改到私有端口完成后台验收，不继续抢占用户坐标。[实际窗口连接检查及中断记录](/home/dndx/d1max/nav_ws/log/pct_preview/20260922_150653_732b52091496/acceptance.json)。后台无 RViz 测试不冒充人工鼠标手感或实机导航验收；桌面截图接口拒绝访问，未声称取得实际窗口截图。
 
 后续自动验收使用 `tools/verify_preview_isolated.py --output-dir <新的输出目录>`（先加载本项目 ROS 环境），不要在用户操作的窗口运行会清空/改写坐标的 `preview_verify`。该工具只在随机独占 localhost 端口启动 Zenoh + 后端 + 验收客户端，禁用发现；结束时仅清理自己创建的进程及子进程，不重启或访问当前 RViz 会话。
 
@@ -278,7 +278,7 @@ Use the existing Zenoh environment; this package changes no middleware settings.
 
 ```bash
 source /opt/ros/humble/setup.bash
-source /home/dndx/d1max_nav_ws/install/setup.bash
+source /home/dndx/d1max/nav_ws/install/setup.bash
 ros2 launch d1max_pct_planner pct_route.launch.py
 ```
 
@@ -290,8 +290,8 @@ Optional reusable native tomogram artifact (trusted local pickle only):
 
 ```bash
 ros2 run d1max_pct_planner pct_prepare_grid \
-  --grid /home/dndx/d1max_nav_ws/maps/processed/sc_pgo_20260919_ground_20260921/global_path_reachable/planning_grid.npz \
-  --output /home/dndx/d1max_nav_ws/maps/processed/sc_pgo_20260919_ground_20260921/pct_native/planning_tomogram.pickle
+  --grid /home/dndx/d1max/nav_ws/maps/processed/sc_pgo_20260919_ground_20260921/global_path_reachable/planning_grid.npz \
+  --output /home/dndx/d1max/nav_ws/maps/processed/sc_pgo_20260919_ground_20260921/pct_native/planning_tomogram.pickle
 ```
 
 The online server builds the same in-memory payload directly from its configured

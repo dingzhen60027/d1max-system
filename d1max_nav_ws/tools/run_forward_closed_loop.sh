@@ -5,7 +5,7 @@ task_output="${1:?usage: run_forward_closed_loop.sh OUTPUT_DIRECTORY [TRACKER_IN
 task_include="${2:-$task_ws/src/d1max_trajectory_tracker/include}"
 task_yaml="${3:-$task_ws/src/d1max_pct_scan/config/motion_tracking.yaml}"
 task_profile="${4:-$task_ws/src/d1max_pct_scan/config/runtime_motion_profile.json}"
-task_sdk="${D1MAX_SDK_SOURCE_DIR:-/home/dndx/智元四足机器人D1 Max二次开发文档资料包v0.1.0/d1max_ros2/sdk_bridge_ws/src/d1max_sdk_bridge/src}"
+task_sdk="${D1MAX_SDK_SOURCE_DIR:-/home/dndx/d1max/platform/d1max_ros2/sdk_bridge_ws/src/d1max_sdk_bridge/src}"
 mkdir -p "$task_output"
 sha256sum "$task_include/d1max_trajectory_tracker/tracker_core.hpp" \
   "$task_include/d1max_trajectory_tracker/forward_steering_controller.hpp" \

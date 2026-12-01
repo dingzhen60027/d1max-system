@@ -349,6 +349,26 @@ t::Odom body(double now,double x,double vx){t::Odom o;o.schema_version=2;o.sessi
   o.stamp=o.posterior_stamp=o.imu_stamp=now;o.position={x,0.,.55};o.velocity_in_frame={vx,0.,0.};o.planar_speed=std::abs(vx);
   o.source_stamp_ns=t::timeNs(t::stamp(now));o.provider_contract=o.provider_usable=true;
   o.provider_valid_until_ns=o.source_stamp_ns+100000000LL;o.provider_posterior_stamp_ns=o.provider_imu_stamp_ns=o.source_stamp_ns;return o;}
+// Clock/input/fusion delivery for offline command-driven fixtures. These are
+// declared simulated acquisitions, not fabricated production sensor evidence.
+// Older rolling fixtures omitted this input after the Native stateful pipeline
+// contract replaced expiring single-map proofs on 2026-11-05.
+struct SimulatedNativePipeline {
+  scan_planner::NativePipelineHealth health;
+  void bind(Native& native,const w::ExecutionVersion& version) {
+    auto context=std::make_shared<scan_planner::ProjectedRayContext>();
+    context->session=version.session_id;context->seed=version.localization_seed_id;
+    context->epoch=version.localization_epoch;context->sequence=version.context_sequence;
+    context->frame="odom";health.context=context;
+    Access::pipelineHealth(native,[this]{return health;});
+  }
+  void sample(GridMap& map,std::int64_t source) {
+    health.source_ns={source,source};health.sampled_steady_ns=source;
+    const auto sequence=map.fusionTiming().sequence;
+    if(sequence!=health.fusion_sequence)health.fusion_completed_steady_ns=source;
+    health.fusion_sequence=sequence;
+  }
+};
 struct Integrated {
   scan_planner::CollisionSnapshotPool pool;Native native;
   const bool official;
@@ -358,9 +378,10 @@ struct Integrated {
   scan_planner::NativePipelineHealth pipeline_health;
   explicit Integrated(bool official_policy=true,bool omit_commit_body=false,
       std::optional<w::ReferenceProposal> typed_reference={},std::optional<w::TaggedBspline> initial_curve={},
-      bool defer_initial_commit=false,std::optional<w::SupportReference> original_support={}):
+      bool defer_initial_commit=false,std::optional<w::SupportReference> original_support={},
+      std::optional<t::Config> follower_config={}):
       native(Native::PassiveLedger{},pool,"odom","isolated_mock",false,false,true),
-      official(official_policy),follower(config(official),"isolated_mock",std::string(64,'d'),false),
+      official(official_policy),follower(follower_config.value_or(config(official)),"isolated_mock",std::string(64,'d'),false),
       reference(typed_reference.value_or(proposal())),
       braking{.3,.5,.4,.08,.20,.5,.01,.03,std::string(64,'d')} {
     braking.kinematic_profile=scan_planner::KinematicProfile::HolonomicXYYaw;braking.lateral_distance=.08;

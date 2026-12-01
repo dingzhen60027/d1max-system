@@ -77,6 +77,10 @@ public:
         output_begin_steady_ns{0},output_end_steady_ns{0},progress_source_ns{0};
       Text<48> disposition;
       bool valid{false};
+      // Scope of the native decision. Finite prefix != whole-curve free;
+      // retain this in the lightweight stream without retaining pointclouds.
+      bool executable_prefix{false};
+      std::array<double,4> curve_domain{}; // from, measured, to, duration
     } check;
   };
   struct Identity {
@@ -290,6 +294,7 @@ private:
         {"check_ros_ns",{time(c.check_begin_ns),time(c.check_end_ns)}},
         {"ledger_steady_ns",steady(c.ledger_steady_ns)},
         {"progress_source_ns",time(c.progress_source_ns)},
+        {"executable_prefix",c.executable_prefix},{"curve_domain",c.curve_domain},
         {"output_steady_ns",{steady(c.output_begin_steady_ns),steady(c.output_end_steady_ns)}}});
     }
     return out;

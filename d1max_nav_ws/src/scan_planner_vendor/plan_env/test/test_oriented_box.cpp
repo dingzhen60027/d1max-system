@@ -819,6 +819,38 @@ TEST(StairClearance, ExactShapeCacheAndDiagnosticsAgreeWithoutMutatingRawEvidenc
   EXPECT_EQ(GridMapTestAccess::raw(map),raw);
 }
 
+TEST(StairClearance, ZeroExtraMarginUsesNominalBodyOnFlatStairsAndSnapshots) {
+  const Eigen::Vector3d body(0.,0.,.525);
+  GridMap padded,nominal;
+  GridMapTestAccess::configure(padded,false,1.03,.40);
+  GridMapTestAccess::configure(nominal,false,.93,.30);
+  GridMapTestAccess::stairClearance(nominal,0.);
+  // Same occupied voxel: lower face y=.20 intersects the old extra margin,
+  // but is outside the unchanged nominal body's y=.15 face.
+  for(auto* map:{&padded,&nominal})map->setOccupied({.025,.225,.525});
+  const auto raw=GridMapTestAccess::raw(nominal);
+  ASSERT_EQ(GridMapTestAccess::raw(padded),raw);
+  EXPECT_EQ(padded.getPlanningInflateOccupancy(body,0.),1);
+  for(bool stair:{false,true,false}) {
+    nominal.exchangeQueryStairClearanceProvider([stair](const auto&){return stair;});
+    const auto envelope=nominal.queryBodyEnvelope(body);
+    EXPECT_DOUBLE_EQ(envelope.length,.93);EXPECT_DOUBLE_EQ(envelope.width,.30);
+    EXPECT_DOUBLE_EQ(envelope.below,.25);EXPECT_DOUBLE_EQ(envelope.above,.25);
+    EXPECT_EQ(nominal.getPlanningInflateOccupancy(body,0.),0);
+    EXPECT_EQ(nominal.getInflateOccupancy(body,0.),0);
+    EXPECT_EQ(nominal.getPlanningInflateOccupancy(body,0.,-.1,0.),0);
+    GridMap snapshot;
+    nominal.copyCollisionSnapshotTo(snapshot,1000000000LL,std::chrono::steady_clock::now());
+    EXPECT_EQ(snapshot.getPlanningInflateOccupancy(body,0.),0);
+    EXPECT_EQ(GridMapTestAccess::raw(snapshot),raw);
+  }
+  EXPECT_EQ(GridMapTestAccess::raw(nominal),raw); // No clearing or weaker occupancy odds.
+  // An occupied cell touching the nominal front/body still blocks both paths.
+  nominal.setOccupied({.475,.025,.525});
+  EXPECT_EQ(nominal.getPlanningInflateOccupancy(body,0.),1);
+  EXPECT_EQ(nominal.getInflateOccupancy(body,0.),1);
+}
+
 TEST(StairClearance, NestedScopeSnapshotAndUnknownPoliciesDoNotLeak) {
   GridMap map;GridMapTestAccess::configure(map,false,1.03,.4);GridMapTestAccess::stairClearance(map);
   const Eigen::Vector3d body(0.,0.,.525);map.setOccupied({.025,.225,.525});

@@ -244,12 +244,24 @@ def _stages(phase, health, global_status, scan_status, *, now):
                      and local_phase in local_failures)
     if local_blocked:
         local_label = local_failures[local_phase]
+    # Display-only disclosure: the paired map output is paused under the SAME
+    # identity and the robot runs on real odometry + the last map alignment.
+    # It never sets `locked`, readiness or any permission.
+    hold = navigation.get('display_hold')
+    held = (not locked and isinstance(hold, dict) and hold.get('active') is True
+            and finite(hold.get('age_sec')) and hold['age_sec'] >= 0
+            and type(navigation.get('epoch')) is int and navigation.get('epoch') == epoch
+            and navigation.get('seed_id') == seed
+            and type(nav_stamp) in (int, float) and math.isfinite(nav_stamp)
+            and -.1 <= now-nav_stamp <= .6)
     return {
-        'localization': {'label': '已定位' if locked else '匹配确认中' if pending_confirmation
+        'localization': {'label': '已定位' if locked else '地图对齐保持 · 里程计' if held
+                         else '匹配确认中' if pending_confirmation
                          else loc_labels.get(loc_state, '待定位'),
-                         'tone': 'ready' if locked else 'warning' if loc_warning else 'waiting',
+                         'tone': 'ready' if locked else 'warning' if loc_warning or held else 'waiting',
                          'degraded': degraded,
-                         'detail': '',
+                         'detail': (f"地图校正暂停 {hold['age_sec']:.0f} s；机身显示=里程计+最后一次地图对齐"
+                                    if held else ''),
                          'quality_detail': '；'.join(degradation) + '；定位预览仍有效' if degraded else '',
                          'expires_at_unix': loc_expiry},
         'global_planner': {'label': global_label,

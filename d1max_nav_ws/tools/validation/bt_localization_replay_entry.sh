@@ -19,7 +19,7 @@ if [ "$(readlink -f -- "${BASH_SOURCE[0]}")" != "$REPLAY_TOOLS/validation/bt_loc
 fi
 REPLAY_PREFLIGHT="$REPLAY_TOOLS/release/single_floor_entry_preflight.py"
 export PYTHONPATH=
-REPLAY_RMW="${D1MAX_RMW_PREFIX:-/home/dndx/智元四足机器人D1 Max二次开发文档资料包v0.1.0/d1max_ros2/local/opt/ros/humble}"
+REPLAY_RMW="${D1MAX_RMW_PREFIX:-/home/dndx/d1max/platform/d1max_ros2/local/opt/ros/humble}"
 export D1MAX_RMW_PREFIX="$REPLAY_RMW"
 /usr/bin/python3 "$REPLAY_PREFLIGHT" startup-check --release "$D1MAX_RELEASE"
 source /opt/ros/humble/setup.bash

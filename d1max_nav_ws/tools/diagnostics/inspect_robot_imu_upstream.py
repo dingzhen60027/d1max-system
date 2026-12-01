@@ -7,7 +7,7 @@ import shlex
 import subprocess
 import paramiko
 
-VENDOR = Path(os.environ.get('D1MAX_VENDOR_ROOT') or Path.home()/'智元四足机器人D1 Max二次开发文档资料包v0.1.0')
+VENDOR = Path(os.environ.get('D1MAX_VENDOR_ROOT') or Path.home()/'d1max_platform')
 GUIDE = str(VENDOR/'二次开发文档/智元四足机器人D1 Max SDK开发指南V0.0.9.pdf')
 HOST = '192.168.168.100'
 

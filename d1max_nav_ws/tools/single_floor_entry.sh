@@ -8,7 +8,7 @@ if [[ "${BASH_SOURCE[0]}" == *"/source_snapshot/"* ]] && [ -z "${D1MAX_NAV_ROOT:
   exit 2
 fi
 : "${D1MAX_NAV_ROOT:=$(cd -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/.." && pwd)}"
-: "${D1MAX_APP_ROOT:=${D1MAX_VENDOR_ROOT:-$HOME/智元四足机器人D1 Max二次开发文档资料包v0.1.0}/d1max_ros2}"
+: "${D1MAX_APP_ROOT:=${D1MAX_VENDOR_ROOT:-$HOME/d1max/platform}/d1max_ros2}"
 # An explicit release overrides the checked-in selection (e.g. an isolated
 # regression bundle). Never choose the newest directory by timestamp.
 ENTRY_SCRIPT_DIR=$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")

@@ -374,6 +374,14 @@ ASTAR_RET AStar::AstarSearch(const double step_size, Vector3d start_pt, Vector3d
                            bool adjust_endpoints,bool recover_reference_lattice,
                            ExactReferenceHeadingRecovery heading_recovery)
 {
+    return AstarSearch(step_size,start_pt,end_pt,adjust_endpoints,recover_reference_lattice,heading_recovery,nullptr);
+}
+
+ASTAR_RET AStar::AstarSearch(const double step_size, Vector3d start_pt, Vector3d end_pt,
+                           bool adjust_endpoints,bool recover_reference_lattice,
+                           ExactReferenceHeadingRecovery heading_recovery,
+                           const ExactReferenceDeparture *departure)
+{
     last_search_timed_out_=false;last_search_resource_limit_=false;
     last_search_reason_.clear();peak_open_nodes_=expanded_nodes_=planning_query_count_=0;
     const auto time_1 = search_now_();
@@ -430,6 +438,8 @@ ASTAR_RET AStar::AstarSearch(const double step_size, Vector3d start_pt, Vector3d
     // The first/last REAL edge is queried and returned with the same geometry
     // and bearing; a millimetre snap cannot invent a ninety-degree body turn.
     const bool exact_reference=!adjust_endpoints && recover_reference_lattice;
+    if(departure && (!exact_reference || !heading_recovery.start || !departure->rpy.allFinite()))
+        return ASTAR_RET::INIT_ERR;
     if(exact_reference && original_delta.norm()<=1e-6) {
         // The reference consumer requires a nonzero segment. Two identical
         // anchors are not a usable route and must not reuse the last result.
@@ -449,7 +459,11 @@ ASTAR_RET AStar::AstarSearch(const double step_size, Vector3d start_pt, Vector3d
     } else if (Coord2Index(start_pt, start_idx) && Coord2Index(end_pt, end_idx)) {
         // Do not short-circuit these four bounded queries: distinguish an
         // actual blocked endpoint from a lattice or missing-observation issue.
-        exact_start=checkOccupancy(start_pt,endpoint_yaw);
+        if(departure) {
+            ++planning_query_count_;
+            exact_start=grid_map_->getPlanningInflateOccupancy(start_pt,departure->rpy.z(),
+                departure->rpy.y(),departure->rpy.x());
+        } else exact_start=checkOccupancy(start_pt,endpoint_yaw);
         exact_end=checkOccupancy(end_pt,endpoint_yaw);
         grid_start=checkOccupancy(Index2Coord(start_idx),endpoint_yaw);
         grid_end=checkOccupancy(Index2Coord(end_idx),endpoint_yaw);
@@ -462,7 +476,7 @@ ASTAR_RET AStar::AstarSearch(const double step_size, Vector3d start_pt, Vector3d
         if(exact_reference&&!endpoints_valid&&start_idx!=end_idx) {
             const SearchPlane plane(start_pt,end_pt,center_,CENTER_IDX_,step_size_,
                 start_idx.z(),grid_map_.get());
-            start_admissible=start_admissible||(heading_recovery.start&&hasExactReferenceAnchorEdge(
+            start_admissible=start_admissible||(!departure&&heading_recovery.start&&hasExactReferenceAnchorEdge(
                 *grid_map_,start_idx,start_pt,end_idx,end_pt,true,plane,POOL_SIZE_,
                 allowed,planning_query_count_,frozen_body_yaw_));
             end_admissible=end_admissible||(heading_recovery.target&&hasExactReferenceAnchorEdge(
@@ -487,7 +501,9 @@ ASTAR_RET AStar::AstarSearch(const double step_size, Vector3d start_pt, Vector3d
             // this strict-policy failure path; occupied takes precedence.
             // In official mode these are raw-evidence diagnostics, not the
             // inflated-center predicate. Preserve the actual query results.
-            exact_start=grid_map_->inspectInflateOccupancy(start_pt,endpoint_yaw).state();
+            exact_start=departure?grid_map_->inspectInflateOccupancy(start_pt,departure->rpy.z(),
+                departure->rpy.y(),departure->rpy.x()).state():
+                grid_map_->inspectInflateOccupancy(start_pt,endpoint_yaw).state();
             exact_end=grid_map_->inspectInflateOccupancy(end_pt,endpoint_yaw).state();
             grid_start=grid_map_->inspectInflateOccupancy(Index2Coord(start_idx),endpoint_yaw).state();
             grid_end=grid_map_->inspectInflateOccupancy(Index2Coord(end_idx),endpoint_yaw).state();
@@ -498,13 +514,15 @@ ASTAR_RET AStar::AstarSearch(const double step_size, Vector3d start_pt, Vector3d
             last_endpoint_warning=now;
             RCLCPP_WARN(rclcpp::get_logger("path_searching"),
                 "A* endpoint rejected: start=(%.4f %.4f %.4f) exact=%s lattice=%s; "
-                "end=(%.4f %.4f %.4f) exact=%s lattice=%s; yaw=%.4f resolution=%.3f",
+                "end=(%.4f %.4f %.4f) exact=%s lattice=%s; start_yaw=%.4f chord_yaw=%.4f resolution=%.3f",
                 start_pt.x(),start_pt.y(),start_pt.z(),scan_planner::occupancyStateName(exact_start),
                 scan_planner::occupancyStateName(grid_start),end_pt.x(),end_pt.y(),end_pt.z(),
                 scan_planner::occupancyStateName(exact_end),scan_planner::occupancyStateName(grid_end),
-                endpoint_yaw,step_size_);
+                (departure?departure->rpy.z():endpoint_yaw),endpoint_yaw,step_size_);
             RCLCPP_WARN(rclcpp::get_logger("path_searching"),"A* start evidence: %s; end evidence: %s",
-                grid_map_->describeInflateOccupancy(start_pt,endpoint_yaw).c_str(),
+                (departure?grid_map_->describeInflateOccupancy(start_pt,departure->rpy.z(),
+                    departure->rpy.y(),departure->rpy.x()):
+                    grid_map_->describeInflateOccupancy(start_pt,endpoint_yaw)).c_str(),
                 grid_map_->describeInflateOccupancy(end_pt,endpoint_yaw).c_str());
         }
         // A chord-only rejection at an anchor with a proven incident edge
@@ -547,9 +565,14 @@ ASTAR_RET AStar::AstarSearch(const double step_size, Vector3d start_pt, Vector3d
         // one of eight quantized voxel bearings. Check every point with the
         // native body predicate; a blocked direct edge still goes to A* below.
         // In one cell this also avoids driving to the centre and back.
-        const auto edge=checkSearchEdge(*grid_map_,start_pt,end_pt,endpoint_yaw,
+        auto edge=checkSearchEdge(*grid_map_,start_pt,end_pt,endpoint_yaw,
             step_size_,allowed,planning_query_count_,frozen_body_yaw_);
         if(edge.interrupted || !allowed())return search_failure();
+        if(edge.occupancy==0 && departure && departure->entry_occupancy) {
+            edge.occupancy=departure->entry_occupancy(endpoint_yaw);
+            if(edge.occupancy!=0) {edge.sample=0;edge.point=start_pt;}
+        }
+        if(!allowed())return search_failure();
         if(edge.occupancy==0) {
             connected_reference_path_={start_pt,end_pt};last_search_reason_="success";
             return ASTAR_RET::SUCCESS;
@@ -703,9 +726,14 @@ ASTAR_RET AStar::AstarSearch(const double step_size, Vector3d start_pt, Vector3d
                 const double neighbor_yaw = frozen_body_yaw_.value_or(exact_anchor_edge?
                     std::atan2(edge_delta.y(),edge_delta.x()):
                     std::atan2(static_cast<double>(dy),static_cast<double>(dx)));
-                const auto edge=checkSearchEdge(*grid_map_,edge_from,
-                                                edge_to,neighbor_yaw,step_size_,allowed,planning_query_count_,frozen_body_yaw_);
+                auto edge=checkSearchEdge(*grid_map_,edge_from,
+                                           edge_to,neighbor_yaw,step_size_,allowed,planning_query_count_,frozen_body_yaw_);
                 if(edge.interrupted) return search_failure();
+                if(edge.occupancy==0 && current==startPtr && departure && departure->entry_occupancy) {
+                    edge.occupancy=departure->entry_occupancy(neighbor_yaw);
+                    if(!allowed())return search_failure();
+                    if(edge.occupancy!=0) {edge.sample=0;edge.point=start_pt;}
+                }
                 if (edge.occupancy!=0) {
                     if(current==startPtr) {
                         if(edge.occupancy==1)++start_occupied_edges;
@@ -722,11 +750,31 @@ ASTAR_RET AStar::AstarSearch(const double step_size, Vector3d start_pt, Vector3d
                 ++admitted_edges;
                 if (current==startPtr) ++start_admitted_edges;
                 neighborPtr->rounds = rounds_;
+                if(!flag_explored) {
+                    neighborPtr->clearance_cost=0.;
+                    if(exact_reference && reference_clearance_>0.) {
+                        // A bounded four-probe preference on the native body
+                        // predicate. Use a fixed reference heading for this
+                        // node cost so another incoming edge cannot change an
+                        // already-open node's cost. Hard edge checks above use
+                        // their real orientation as before. No map mutation,
+                        // extra dilation, fallback deadline or second search.
+                        const Vector3d normal(-std::sin(endpoint_yaw),std::cos(endpoint_yaw),0.);
+                        for(double side:{-1.,1.}) {
+                            for(double fraction:{.5,1.}) {
+                                if(!allowed())return search_failure();
+                                const Vector3d probe=edge_to+side*fraction*reference_clearance_*normal;
+                                if(checkOccupancy(probe,endpoint_yaw)!=0)
+                                    neighborPtr->clearance_cost+=fraction==.5?.75:.25;
+                            }
+                        }
+                    }
+                }
 
                 const int dz=neighborIdx.z()-current->index.z();
                 const double static_cost = exact_anchor_edge ? edge_delta.norm()*inv_step_size_:
                     std::sqrt(dx*dx+dy*dy+dz*dz);
-                tentative_gScore = current->gScore + static_cost;
+                tentative_gScore = current->gScore + static_cost*(1.+neighborPtr->clearance_cost);
 
                 if (!flag_explored)
                 {

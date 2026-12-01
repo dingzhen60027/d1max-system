@@ -15,7 +15,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 RELEASE = ROOT / 'experiments/navigation_runtime'
 APP = Path(os.environ.get('D1MAX_APP_ROOT',
-    '/home/dndx/智元四足机器人D1 Max二次开发文档资料包v0.1.0/d1max_ros2'))
+    '/home/dndx/d1max/platform/d1max_ros2'))
 ENTRY = Path(os.environ.get('D1MAX_ENTRY_TEST_SOURCE', ROOT/'tools/single_floor_entry.sh'))
 PREFLIGHT = RELEASE/'source_snapshot/nav_ws/tools/release/single_floor_entry_preflight.py'
 SAVED = RELEASE/'release_preflight/runtime_inputs.json'

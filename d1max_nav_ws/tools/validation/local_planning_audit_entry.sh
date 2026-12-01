@@ -6,7 +6,7 @@ export D1MAX_NAV_ROOT="$task_ws"
 export D1MAX_RELEASE=$(/usr/bin/python3 "$task_ws/tools/release/single_floor_entry_preflight.py" select --nav-root "$task_ws")
 export PYTHONPATH=
 source /opt/ros/humble/setup.bash
-task_rmw="${D1MAX_RMW_PREFIX:-$HOME/智元四足机器人D1 Max二次开发文档资料包v0.1.0/d1max_ros2/local/opt/ros/humble}"
+task_rmw="${D1MAX_RMW_PREFIX:-$HOME/d1max/platform/d1max_ros2/local/opt/ros/humble}"
 export AMENT_PREFIX_PATH="$task_rmw:$AMENT_PREFIX_PATH"
 export CMAKE_PREFIX_PATH="$task_rmw:$CMAKE_PREFIX_PATH"
 export LD_LIBRARY_PATH="$task_rmw/lib:$task_rmw/opt/zenoh_cpp_vendor/lib:$LD_LIBRARY_PATH"

@@ -84,6 +84,8 @@ class Progress:
     source_ns: int
     received_monotonic: float
     body_source_xyz: tuple
+    # Diagnostic: + when the body is left of the route direction, - when right.
+    cross_track_signed_m: float = 0.
 
 
 @dataclass(frozen=True)
@@ -407,9 +409,13 @@ class ContinuousReference:
         if any(abs(c[0]-distance) < .01 and abs(c[1]-measured) > .25 for c in candidates[1:]):
             raise ValueError('projection_ambiguous_at_same_segment_crossing')
         self._measured, self._confirmed = measured, max(self._confirmed, measured)
+        delta = self._points[edge+1]-self._points[edge]
+        planar = math.hypot(float(delta[0]), float(delta[1]))
+        offset = ground-(self._points[edge]+delta*((measured-self._arc[edge])/(self._arc[edge+1]-self._arc[edge])))
+        signed = float(delta[0]*offset[1]-delta[1]*offset[0])/planar if planar > 1e-9 else 0.
         self._progress = Progress(self.task_id, self.snapshot.route_hash, self.anchor.anchor_id,
             segment['segment_id'], edge, measured, self._confirmed, lateral,
-            body.source_ns, observation.received_monotonic, tuple(float(v) for v in source_body))
+            body.source_ns, observation.received_monotonic, tuple(float(v) for v in source_body), signed)
         if self.execution_mode_policy == 'fixed_stair' and self._stair_boundary():
             end = segment['end_index']
             portal_body = self._points[end]+np.array((0., 0., self.body_height))
@@ -700,11 +706,16 @@ class ContinuousReference:
                     current_source_ns=current_source_ns, now_monotonic=now_monotonic)
         return self._progress
 
-    def window(self, *, current_source_ns, now_monotonic, horizon_m=4., spacing_m=.1):
+    def window(self, *, current_source_ns, now_monotonic, horizon_m=4., spacing_m=.1,
+               solver_horizon_m=None):
         p = self._require_progress(current_source_ns, now_monotonic)
         if (type(horizon_m) not in (int, float) or not .05 <= horizon_m <= 10.
-                or type(spacing_m) not in (int, float) or not .02 <= spacing_m <= .5):
+                or type(spacing_m) not in (int, float) or not .02 <= spacing_m <= .5
+                or (solver_horizon_m is not None and (type(solver_horizon_m) not in (int, float)
+                    or not .05 <= solver_horizon_m <= horizon_m))):
             raise ValueError('bounded_reference_window_required')
+        if solver_horizon_m is not None:
+            horizon_m=self._general_extension_horizon(p.measured_arc_m, horizon_m, solver_horizon_m)
         segment = self._segments[self._segment]
         last_segment=self._window_last_segment(p.measured_arc_m+horizon_m)
         last_edge=self._segments[last_segment]['end_index']
@@ -754,6 +765,45 @@ class ContinuousReference:
     def _stair_boundary(self):
         return (self._adjacent_link(self._segment)
             and any(s['required_mode']=='stair' for s in self._segments[self._segment:self._segment+2]))
+
+    def _general_extension_horizon(self, measured_arc, horizon_m, solver_horizon_m):
+        """Window length when only general terrain may lie past the solver horizon.
+
+        The part of a window past ``solver_horizon_m`` exists so the planner
+        sees the route beyond its own target. It is granted over general
+        terrain only: stair terrain still enters the window exactly when it
+        comes within ``solver_horizon_m``, as with a solver-horizon window.
+        Near stairs the length tapers instead of shrinking at once, so the
+        window end advances at half the measured progress and every refresh
+        still extends the previous window.
+        """
+        extra=horizon_m-solver_horizon_m
+        if extra<=1e-9:
+            return horizon_m
+        taper=2.*extra
+        mode_arc=self._first_non_general_arc(measured_arc, measured_arc+solver_horizon_m+taper)
+        if mode_arc is None:
+            return horizon_m
+        distance=max(0., mode_arc-measured_arc)
+        return min(horizon_m, max(solver_horizon_m, solver_horizon_m+.5*(distance-solver_horizon_m)))
+
+    def _first_non_general_arc(self, measured_arc, limit_arc):
+        """First route arc a window up to ``limit_arc`` could reach that is not general terrain."""
+        index=self._segment
+        if self._segments[index]['required_mode']!='general':
+            return measured_arc
+        if (self.execution_mode_policy!='fixed_stair'
+                or self._segments[index]['kind'] not in ('floor','landing','stair_up','stair_down')):
+            return None
+        while self._arc[self._segments[index]['end_index']] < limit_arc-1e-9 and self._adjacent_link(index):
+            following=self._segments[index+1]
+            if (following['kind'] not in ('floor','landing','stair_up','stair_down')
+                    or following['required_mode'] not in ('general','stair')):
+                return None
+            index+=1
+            if following['required_mode']!='general':
+                return float(self._arc[following['begin_index']])
+        return None
 
     def _window_last_segment(self, desired_end):
         """Look through verified route adjacency, never relabel measured progress.

@@ -18,11 +18,14 @@ import tempfile
 
 HARNESS = r'''
 #include <plan_manage/visible_reference_target.hpp>
+#include <plan_manage/owner_solve_completion.hpp>
+#include <bspline_opt/whole_spline_collision.hpp>
 #include <plan_manage/trajectory_collision.hpp>
 #include <plan_manage/input_contract.hpp>
 #include <plan_manage/collision_reference.hpp>
 #include <plan_manage/forward_motion_boundary.hpp>
 #include <plan_manage/execution_validator.hpp>
+#include <plan_env/pending_snapshot_request.hpp>
 #include <d1max_planning_interfaces/msg/reference_path.hpp>
 #include <future>
 #include <memory>
@@ -84,11 +87,17 @@ struct GridMapTestAccess {
     for(int y=4;y<49;++y)for(double x:{-.325,.325})
       m.setOccupied({x,(y+.5)*.05,.5});
   }
+  static void closeCorners(GridMap& m) {
+    auto& p=m.mp_;p.collision_model_="oriented_box";p.box_length_=1.03;p.box_width_=.4;
+    p.body_below_=p.body_above_=p.planning_body_below_=p.planning_body_above_=.25;
+    m.rebuildInflationOffsets();
+    m.setOccupied({.30,-.325,.55});m.setOccupied({1.,-.325,.55});
+  }
 };
 namespace scan_planner {
 struct PassiveManager {
   GridMap::Ptr grid_map_=GridMapTestAccess::make();
-  struct {double max_vel_=.3,max_acc_=.35;} pp_;
+  struct {double max_vel_=.3,max_acc_=.35,cruise_vel_=.27,cruise_acc_=.315;} pp_;
   struct {
     double global_duration_=4.,last_progress_time_=0.;
     Eigen::Vector3d getPosition(double t)const{return {t,0.,.55};}
@@ -96,29 +105,44 @@ struct PassiveManager {
   } global_data_;
   std::vector<Eigen::Vector3d> selected;
   bool selected_has_projection_connector=false;
+  bool selected_forward_bend=false;
+  bool selected_final_reseed=false;
+  std::vector<bool> bend_history;
+  std::vector<Eigen::Vector3d> start_history;
   std::shared_ptr<const PlanningSupport> selected_support;
   BodyHeadingPolicy configuredHeadingPolicy()const{return BodyHeadingPolicy::PathTangent;}
-  void setLocalReference(const std::vector<Eigen::Vector3d>& p,bool=false,bool has_connector=false,
-                         std::shared_ptr<const PlanningSupport> support={}){
-    selected=p;selected_has_projection_connector=has_connector;
+  void setLocalReference(const std::vector<Eigen::Vector3d>& p,bool final_reseed=false,bool has_connector=false,
+                         std::shared_ptr<const PlanningSupport> support={},bool forward_bend=false,bool=false){
+    selected=p;selected_has_projection_connector=has_connector;selected_final_reseed=final_reseed;
     selected_support=std::move(support);
+    selected_forward_bend=forward_bend;
+    bend_history.push_back(forward_bend);if(!p.empty())start_history.push_back(p.front());
   }
 };
 struct PassiveSupportOwner {
   std::shared_ptr<const PlanningSupport> support;
   std::optional<ew::MotionValidation> blocked;
   std::optional<ew::TrajectoryValidation> collision;
+  CommittedCollisionContext collision_context;
+  std::int64_t active_id=-1;
+  std::int64_t committedTrajectory()const{return active_id;}
+  bool entry_current=true;
+  bool committedEntryRecoveryCurrent(const ew::ExecutionVersion&,std::int64_t)const{return entry_current;}
   int candidate_cancels=0;
   std::shared_ptr<const PlanningSupport> planningSupport(const ew::ExecutionVersion&)const{return support;}
-  std::optional<Eigen::Vector3d> committedTaskGoal(const ew::ExecutionVersion&)const{return {};}
+  std::optional<Eigen::Vector3d> goal;
+  std::optional<Eigen::Vector3d> committedTaskGoal(const ew::ExecutionVersion&)const{return goal;}
   bool finalEndpointConnectionNeedsReseed(const ew::ExecutionVersion&,std::int64_t)const{return false;}
   auto consumeBlockedEntry(){auto x=blocked;blocked.reset();return x;}
-  auto consumeCommittedCollisionAt(std::int64_t){auto x=collision;collision.reset();return x;}
+  auto consumeCommittedCollisionAt(std::int64_t,CommittedCollisionContext* context=nullptr){
+    if(context)*context=collision?collision_context:CommittedCollisionContext{};
+    auto x=collision;collision.reset();return x;}
   void cancelPending(){++candidate_cancels;}
 };
 struct PassiveSnapshotPool {
-  GridMap::Ptr snapshot;bool unavailable=false;
+  GridMap::Ptr snapshot;bool unavailable=false;unsigned acquisitions=0;
   GridMap::Ptr acquireSolver(GridMap&,std::int64_t,SolveBudget::Time) {
+    ++acquisitions;
     return unavailable?GridMap::Ptr{}:snapshot;
   }
 };
@@ -142,14 +166,19 @@ public:
   State exec_state_=EXEC_TRAJ;
   unsigned transitions=0;
   bool reference_path_guidance_=true,force_visible_side_target_=false,local_follower_=false;
+  bool prefer_forward_entry_recovery_=false;
+  bool approach_reversing_portal_{false};
   bool require_tagged_reference_=true;
   bool have_target_=true,blocked_entry_replan_pending_=false;
   int worker_cancels=0;
   std::future<int> solve_future_;
+  SolveBudget::Ptr active_solve_budget_;
   bool solveWorkPending()const{return solve_future_.valid();}
-  struct {bool pending()const{return false;}} pending_snapshot_request_;
+  PendingSnapshotRequest pending_snapshot_request_;
   std::optional<std::pair<ew::ExecutionVersion,std::int64_t>> collision_replan_incumbent_;
+  std::shared_ptr<const std::pair<ew::ExecutionVersion,std::int64_t>> solve_entry_recovery_incumbent_;
   Eigen::Vector3d blocked_entry_position_{};
+  CandidateCollisionHorizon collision_horizon_;
   DiscreteReference discrete_reference_;
   double discrete_progress_=0.,planning_horizon_=2.;
   double reference_target_forward_margin_=1.,reference_target_backward_margin_=2.;
@@ -158,6 +187,11 @@ public:
   double self_double_cylinder_offset_=.2,odom_timeout_=.4;
   std::string self_inflation_frame_id_="odom",last_attempt_failure_phase_;
   Eigen::Vector3d start_pt_{0.,0.,.55},odom_pos_{0.,0.,.55},end_pt_{3.2,0.,.55};
+  Eigen::Vector3d start_vel_=Eigen::Vector3d::Zero(),start_acc_=Eigen::Vector3d::Zero();
+  unsigned body_refreshes=0,submissions=0;
+  bool refresh_available=true,fail_refreshed_target=false;
+  Eigen::Vector3d captured_start{};
+  const SolveBudget* captured_budget=nullptr;
   Eigen::Vector3d local_target_pt_{},local_target_vel_{},local_debug_projection_{};
   Eigen::Quaterniond odom_orient_=Eigen::Quaterniond::Identity();
   ClockValue last_odom_time_;
@@ -187,9 +221,34 @@ public:
   bool getLocalTarget(const SolveBudget::Ptr&,GridMap::Ptr*);
   double estimateYawFromSegment(const Eigen::Vector3d&,const Eigen::Vector3d&)const;
   double getOdomYaw()const;
-  void cancelSolveWorker(){++worker_cancels;}
+  void cancelSolveWorker(){++worker_cancels;cancelRecoveryProbe();
+    if(active_solve_budget_)active_solve_budget_->cancel();}
   void changeFSMExecState(State state,const std::string&){exec_state_=state;++transitions;}
   void obstacleEventIngress();
+  void refreshNativeEntryRecoveryIntent();
+  void setStartStateFromOdomOrCurrentTraj() {
+    ++body_refreshes;
+    if(refresh_available) {
+      last_odom_time_.value+=.01;odom_pos_.x()+=.005;start_pt_=odom_pos_;
+      if(fail_refreshed_target)GridMapTestAccess::person(*planner_manager_->grid_map_,true);
+    }
+  }
+  void cancelSnapshotAcquisition(){pending_snapshot_request_.cancel();}
+  bool submitSelectionProbe(const SolveBudget::Ptr& request_budget) {
+    // These statements are extracted verbatim from callReboundReplan. The
+    // surrounding clock/worker seam records dispatch only; target selection
+    // executes its complete production method and the actual native GridMap.
+    __CALL_INITIAL_SELECTION__
+    if(!target_available)return false;
+    auto snapshot=std::move(target_snapshot);
+    __CALL_MEASURED_REFRESH__
+    __CALL_CAPTURE__
+    captured_start=start;captured_budget=request_budget.get();++submissions;
+    (void)velocity;(void)acceleration;(void)target;(void)target_velocity;(void)solve_body_source_ns;
+    return true;
+  }
+  void completeSelectionFailureProbe() {__COMPLETE_SELECTION_FAILURE__}
+  void cancelRecoveryProbe() {__CANCEL_RECOVERY__}
 };
 __METHOD__
 __OBSTACLE_INGRESS__
@@ -203,6 +262,205 @@ int main() {
     std::cout<<(passed?"PASS ":"FAIL ")<<name<<"\n";
   };
   const auto solve=[](auto& f) {return f.getLocalTarget(std::make_shared<SolveBudget>(),nullptr);};
+  {
+    SCANReplanFSM f;f.local_follower_=true;f.planning_horizon_=4.;
+    f.execution_validator_->goal=f.end_pt_;
+    check(solve(f)&&f.local_target_pt_.isApprox(f.end_pt_)&&f.local_target_vel_.isZero(),
+      "ordinary_true_endpoint_keeps_terminal_boundary");
+    const auto& reference=f.discrete_reference_;
+    for(double fraction : {.5,.25,1.}) {
+      f.collision_horizon_.recordResult(1,"failed_final_collision");
+      check(solve(f)&&std::abs(f.local_target_pt_.x()-fraction*f.end_pt_.x())<1e-6&&
+        f.planner_manager_->selected.front().isApprox(f.start_pt_)&&
+        f.planner_manager_->selected.back().isApprox(f.local_target_pt_)&&
+        !f.planner_manager_->selected_final_reseed&&reference.points.back().isApprox(f.end_pt_)&&
+        ((fraction<1.)==(f.local_target_vel_.x()>0.)),
+        "fresh_whole_candidate_uses_forward_subgoal_then_returns_to_original_task_endpoint");
+    }
+    f.collision_horizon_.recordResult(1,"failed_final_collision");
+    f.execution_validator_->active_id=7;
+    check(solve(f)&&f.local_target_pt_.isApprox(f.end_pt_),
+      "replacement_never_shortens_healthy_incumbent_horizon");
+    f.execution_validator_->active_id=-1;
+    f.reference_metadata_.generation=2;
+    check(solve(f)&&f.local_target_pt_.isApprox(f.end_pt_),
+      "new_reference_does_not_inherit_previous_collision_horizon");
+    f.collision_horizon_.recordResult(2,"failed_final_collision");
+    f.start_pt_=f.odom_pos_=f.end_pt_;f.discrete_progress_=reference.length();
+    check(!solve(f)&&f.last_attempt_failure_phase_=="waiting_goal_reached",
+      "recovery_does_not_replace_the_actual_task_goal");
+  }
+  {
+    SCANReplanFSM f;f.planning_horizon_=4.;f.local_follower_=true;
+    auto& map=*f.planner_manager_->grid_map_;
+    map.setOccupied({2.48,0.,.55});
+    // A straight, forward cubic connecting each selected endpoint. Exercise
+    // the production full-curve check and native footprint on the SAME map.
+    const auto check_curve=[&]() {
+      Eigen::MatrixXd points(3,8);
+      for(int i=0;i<8;++i)
+        points.col(i)=f.start_pt_+(f.local_target_pt_-f.start_pt_)*((i-1)/5.);
+      scan_planner::UniformBspline curve(points,3,1.);
+      return scan_planner::checkWholeSplineCollision(curve,map.getResolution(),
+        [&](const Eigen::Vector3d& point,double yaw){return map.getPlanningInflateOccupancy(point,yaw);});
+    };
+    check(solve(f)&&check_curve().state==scan_planner::SplineCollisionState::Collision,
+      "full_length_forward_candidate_hits_obstacle_ahead_in_native_map");
+    f.collision_horizon_.recordResult(1,"failed_final_collision");
+    check(solve(f)&&f.local_target_pt_.x()>.5&&check_curve().state==scan_planner::SplineCollisionState::Clear,
+      "shorter_forward_candidate_clears_same_obstacle_without_permitting_rejected_suffix");
+    map.setOccupied(f.start_pt_);
+    const bool has_target=solve(f);
+    check(!has_target||check_curve().state==scan_planner::SplineCollisionState::Collision,
+      "local_endpoint_selection_cannot_override_actual_start_collision");
+  }
+  {
+    SCANReplanFSM f;f.planning_horizon_=4.;f.local_follower_=true;
+    f.collision_horizon_.recordResult(1,"failed_final_collision");
+    for(double x=-.5;x<=4.;x+=.05)
+      f.planner_manager_->grid_map_->setOccupied({x,0.,.55});
+    check(!solve(f)&&f.planner_manager_->selected.empty()&&
+      f.planner_manager_->grid_map_->getPlanningInflateOccupancy(f.start_pt_,0.)!=0,
+      "real_occupied_start_and_blocked_corridor_deny_shortened_candidate");
+  }
+  {
+    SCANReplanFSM f;GridMapTestAccess::closeCorners(*f.planner_manager_->grid_map_);
+    f.start_pt_=f.odom_pos_={.65,0.,.55};f.last_odom_time_.value=100.08;
+    f.local_follower_=true;f.force_visible_side_target_=f.prefer_forward_entry_recovery_=true;
+    f.collision_replan_incumbent_=std::make_pair(scan_planner::executionVersion(f.reference_metadata_),1L);
+    const auto budget=std::make_shared<SolveBudget>();const auto deadline=budget->deadline();
+    check(f.submitSelectionProbe(budget),"production_dispatch_accepts_native_entry_recovery_after_body_refresh");
+    check(f.planner_manager_->bend_history==std::vector<bool>({true,true}),
+      "both_real_target_selections_keep_forward_bend_strategy_not_old_route_chord");
+    check(f.planner_manager_->start_history.size()==2&&
+      f.planner_manager_->start_history.front().isApprox(Eigen::Vector3d(.65,0.,.55))&&
+      f.planner_manager_->start_history.back().isApprox(Eigen::Vector3d(.655,0.,.55))&&
+      f.captured_start.isApprox(f.planner_manager_->start_history.back()),
+      "worker_receives_updated_acquired_start_and_matching_recovery_reference");
+    check(f.submissions==1&&f.body_refreshes==1&&f.snapshot_pool_.acquisitions==1&&
+      f.captured_budget==budget.get()&&budget->deadline()==deadline&&
+      f.force_visible_side_target_&&f.prefer_forward_entry_recovery_,
+      "one_dispatch_one_refresh_original_budget_one_snapshot_retains_incumbent_strategy");
+    check(f.solve_entry_recovery_incumbent_&&
+      *f.solve_entry_recovery_incumbent_==*f.collision_replan_incumbent_,
+      "actual_worker_capture_records_immutable_entry_strategy_and_incumbent_identity");
+    std::promise<int> entry_worker;f.solve_future_=entry_worker.get_future();
+    f.active_solve_budget_=budget;
+    const auto immutable_strategy=f.solve_entry_recovery_incumbent_;
+    d1max_planning_interfaces::msg::TrajectoryValidation event;
+    event.version=scan_planner::executionVersion(f.reference_metadata_);event.trajectory_id=1;
+    for(int i=0;i<5;++i) {
+      f.execution_validator_->entry_current=false;f.obstacleEventIngress();
+      check(!f.prefer_forward_entry_recovery_&&
+        f.solve_entry_recovery_incumbent_==immutable_strategy,
+        "native_clear_retires_intent_but_does_not_relabel_running_entry_request");
+      f.execution_validator_->entry_current=true;
+      f.execution_validator_->collision_context={scan_planner::CurveCheckPhase::Entry,true,true,true};
+      event.sequence++;f.execution_validator_->collision=event;f.obstacleEventIngress();
+    }
+    check(f.worker_cancels==0&&f.execution_validator_->candidate_cancels==0&&
+      f.transitions==0&&f.submissions==1&&budget->allowed()&&budget->deadline()==deadline&&
+      f.solve_entry_recovery_incumbent_==immutable_strategy&&f.prefer_forward_entry_recovery_,
+      "clear_entry_noise_coalesces_with_actual_entry_worker_without_cancel_or_new_deadline");
+    entry_worker.set_value(0);f.solve_future_.get();
+    f.completeSelectionFailureProbe();
+    const auto retry=std::make_shared<SolveBudget>();
+    check(f.submitSelectionProbe(retry)&&f.submissions==2&&f.body_refreshes==2&&
+      f.planner_manager_->bend_history==std::vector<bool>({true,true,true,true}),
+      "transient_candidate_failure_retries_same_entry_strategy_without_new_event_or_cancel");
+    check(f.worker_cancels==0&&f.execution_validator_->candidate_cancels==0,
+      "same_incumbent_recovery_retry_does_not_cancel_work_each_frame");
+    f.execution_validator_->entry_current=false;f.refreshNativeEntryRecoveryIntent();
+    check(solve(f)&&!f.planner_manager_->selected_forward_bend&&
+      f.local_target_query_debug_.reason=="reference_target_nominal",
+      "native_clear_or_replacement_retires_strategy_without_new_motion_gate");
+  }
+  {
+    SCANReplanFSM f;GridMapTestAccess::closeCorners(*f.planner_manager_->grid_map_);
+    f.start_pt_=f.odom_pos_={.65,0.,.55};f.local_follower_=true;
+    const auto owner=std::make_pair(scan_planner::executionVersion(f.reference_metadata_),1L);
+    f.collision_replan_incumbent_=owner;
+    std::promise<int> ordinary_worker;f.solve_future_=ordinary_worker.get_future();
+    f.active_solve_budget_=std::make_shared<SolveBudget>();
+    const auto cancelled_budget=f.active_solve_budget_;
+    d1max_planning_interfaces::msg::TrajectoryValidation event;
+    event.version=owner.first;event.trajectory_id=owner.second;
+    f.execution_validator_->collision_context={scan_planner::CurveCheckPhase::Entry,true,true,true};
+    f.execution_validator_->collision=event;f.obstacleEventIngress();
+    check(f.worker_cancels==1&&f.execution_validator_->candidate_cancels==1&&
+      cancelled_budget->stop()==SolveBudget::Stop::Cancelled&&f.prefer_forward_entry_recovery_&&
+      !f.solve_entry_recovery_incumbent_,
+      "normal_worker_upgrades_once_to_entry_without_relabelling_its_captured_input");
+    for(int i=0;i<5;++i) {
+      f.execution_validator_->entry_current=false;f.obstacleEventIngress();
+      f.execution_validator_->entry_current=true;
+      f.execution_validator_->collision=event;f.obstacleEventIngress();
+    }
+    check(f.worker_cancels==1&&f.execution_validator_->candidate_cancels==1&&
+      f.prefer_forward_entry_recovery_&&f.submissions==0,
+      "entry_edges_do_not_recancel_retiring_normal_worker_or_start_parallel_work");
+    ordinary_worker.set_value(0);f.solve_future_.get();
+    f.active_solve_budget_.reset();
+    check(f.submitSelectionProbe(std::make_shared<SolveBudget>())&&
+      f.solve_entry_recovery_incumbent_&&*f.solve_entry_recovery_incumbent_==owner,
+      "replacement_dispatch_captures_the_new_entry_strategy_after_old_worker_retirement");
+  }
+  {
+    SCANReplanFSM f;GridMapTestAccess::closeCorners(*f.planner_manager_->grid_map_);
+    f.start_pt_=f.odom_pos_={.65,0.,.55};f.local_follower_=true;
+    const auto owner=std::make_pair(scan_planner::executionVersion(f.reference_metadata_),1L);
+    f.collision_replan_incumbent_=owner;
+    const auto original_budget=f.pending_snapshot_request_.begin(1);
+    const auto deadline=original_budget->deadline();
+    d1max_planning_interfaces::msg::TrajectoryValidation event;
+    event.version=owner.first;event.trajectory_id=owner.second;
+    f.execution_validator_->collision_context={scan_planner::CurveCheckPhase::Entry,true,true,true};
+    f.execution_validator_->collision=event;f.obstacleEventIngress();
+    check(f.worker_cancels==0&&f.pending_snapshot_request_.pending()&&
+      f.pending_snapshot_request_.begin(1)==original_budget&&original_budget->deadline()==deadline&&
+      original_budget->allowed()&&
+      f.prefer_forward_entry_recovery_&&f.submissions==0,
+      "normal_snapshot_wait_retargets_entry_without_cancelling_or_renewing_the_request");
+    check(f.submitSelectionProbe(original_budget)&&f.captured_budget==original_budget.get()&&
+      original_budget->deadline()==deadline&&f.planner_manager_->bend_history==std::vector<bool>({true,true})&&
+      f.solve_entry_recovery_incumbent_&&*f.solve_entry_recovery_incumbent_==owner,
+      "retargeted_snapshot_dispatches_real_entry_guidance_with_same_budget_and_new_body");
+  }
+  {
+    SCANReplanFSM f;GridMapTestAccess::closeCorners(*f.planner_manager_->grid_map_);
+    f.start_pt_=f.odom_pos_={.65,0.,.55};f.last_odom_time_.value=100.08;
+    f.local_follower_=true;f.force_visible_side_target_=f.prefer_forward_entry_recovery_=true;
+    f.collision_replan_incumbent_=std::make_pair(scan_planner::executionVersion(f.reference_metadata_),1L);
+    f.fail_refreshed_target=true;
+    check(!f.submitSelectionProbe(std::make_shared<SolveBudget>())&&f.submissions==0&&
+      f.force_visible_side_target_&&f.prefer_forward_entry_recovery_,
+      "real_body_collision_at_refreshed_selection_never_dispatches_old_safe_guidance");
+    f.completeSelectionFailureProbe();
+    check(f.force_visible_side_target_&&f.prefer_forward_entry_recovery_,
+      "failed_candidate_does_not_erase_incumbents_completed_entry_collision");
+    f.execution_validator_->entry_current=false;f.completeSelectionFailureProbe();
+    check(!f.force_visible_side_target_&&!f.prefer_forward_entry_recovery_,
+      "native_body_occupied_or_different_collision_phase_ends_side_strategy");
+    f.force_visible_side_target_=f.prefer_forward_entry_recovery_=true;
+    f.pending_snapshot_request_.begin(1);f.completeSelectionFailureProbe();
+    check(f.force_visible_side_target_&&f.prefer_forward_entry_recovery_,
+      "pending_snapshot_is_not_mistaken_for_completed_recovery_failure");
+    f.cancelRecoveryProbe();
+    check(!f.force_visible_side_target_&&!f.prefer_forward_entry_recovery_&&
+      !f.pending_snapshot_request_.pending(),"actual_cancel_prefix_retires_pending_strategy");
+  }
+  {
+    SCANReplanFSM f;GridMapTestAccess::closeCorners(*f.planner_manager_->grid_map_);
+    f.start_pt_=f.odom_pos_={.65,0.,.55};f.force_visible_side_target_=true;
+    check(solve(f)&&f.planner_manager_->selected_forward_bend,
+      "exact_fsm_delivers_forward_bend_not_just_side_endpoint_to_manager");
+    check(!f.planner_manager_->selected_has_projection_connector&&
+      f.planner_manager_->selected.size()>10&&f.planner_manager_->selected.front().isApprox(f.start_pt_),
+      "forward_bend_keeps_actual_start_and_entire_checked_guidance");
+    f.planner_manager_->grid_map_=GridMapTestAccess::make();f.snapshot_pool_.snapshot=f.planner_manager_->grid_map_;
+    check(solve(f)&&!f.planner_manager_->selected_forward_bend,
+      "ordinary_reference_resets_forward_bend_flag_on_next_attempt");
+  }
   {
     SCANReplanFSM f;
     f.end_pt_=Eigen::Vector3d(1.,0.,.55);
@@ -373,7 +631,8 @@ int main() {
     const auto& velocity=stair.local_target_vel_;
     check(fit.valid&&std::abs(raw.z())>3.*raw.head<2>().norm(),
       "tread_edge_fixture_has_valid_mean_support_but_steep_raw_riser_chord");
-    check(std::abs(velocity.norm()-.3)<1e-12&&velocity.head<2>().norm()>.26&&
+    // Non-final window ends carry the optimizer cruise speed (pp_.cruise_vel_).
+    check(std::abs(velocity.norm()-.27)<1e-12&&velocity.head<2>().norm()>.26*.9&&
       std::abs(velocity.dot(fit.normal))<1e-12&&velocity.z()*(down?-1.:1.)>0.,
       "real_getLocalTarget_terminal_velocity_follows_stair_surface_not_riser");
     bool path_unchanged=original_path.size()==stair.discrete_reference_.points.size();
@@ -385,10 +644,10 @@ int main() {
     SCANReplanFSM flat;configure(flat,"odom");
     flat.execution_validator_->support=SCANReplanFSM().execution_validator_->support;
     check(solve(flat)&&flat.local_target_pt_.isApprox(stair.local_target_pt_)&&
-      flat.local_target_vel_.isApprox(raw_tangent(flat).normalized()*.3),
+      flat.local_target_vel_.isApprox(raw_tangent(flat).normalized()*.27),
       "flat_support_keeps_exact_previous_raw_terminal_velocity_and_target");
     SCANReplanFSM foreign;configure(foreign,"other_map");
-    check(solve(foreign)&&foreign.local_target_vel_.isApprox(raw_tangent(foreign).normalized()*.3),
+    check(solve(foreign)&&foreign.local_target_vel_.isApprox(raw_tangent(foreign).normalized()*.27),
       "foreign_frame_support_cannot_change_odom_terminal_velocity");
     stair.planning_horizon_=10.;
     check(solve(stair)&&stair.local_target_pt_.isApprox(stair.end_pt_)&&stair.local_target_vel_.isZero(),
@@ -407,14 +666,15 @@ int main() {
     p.reason="occupied";p.map_snapshot_revision=7;p.sequence=1;
     f.execution_validator_->collision=p;
     f.obstacleEventIngress();
-    check(f.force_visible_side_target_&&!f.blocked_entry_replan_pending_&&f.exec_state_==SCANReplanFSM::GEN_NEW_TRAJ&&
-      f.worker_cancels==1&&f.execution_validator_->candidate_cancels==1,
+    check(!f.force_visible_side_target_&&!f.blocked_entry_replan_pending_&&f.exec_state_==SCANReplanFSM::GEN_NEW_TRAJ&&
+      f.worker_cancels==1&&f.execution_validator_->candidate_cancels==1&&
+      f.last_attempt_failure_phase_=="failed_current_validation",
       "confirmed_current_collision_immediately_enters_replan_not_periodic_or_half_second_wait");
     const auto first_transitions=f.transitions;
-    check(solve(f)&&f.local_target_query_debug_.reason=="reference_target_visible_side",
-      "real_native_side_selector_replaces_obstructed_nominal_entry");
+    check(solve(f)&&f.local_target_query_debug_.reason=="reference_target_nominal"&&f.local_target_pt_.x()>=2.,
+      "current_curve_collision_preserves_forward_horizon_for_native_detour_instead_of_forcing_short_side_goal");
     check(!f.planner_manager_->selected_has_projection_connector,
-      "native_visible_side_path_first_segment_is_real_motion_not_projection");
+      "on_route_body_needs_no_projection_connector");
     f.obstacleEventIngress();
     check(f.worker_cancels==1&&f.execution_validator_->candidate_cancels==1,
       "consumed_edge_does_not_cancel_new_solver_each_fsm_tick");
@@ -457,7 +717,7 @@ int main() {
     d1max_planning_interfaces::msg::TrajectoryValidation p;
     p.version=scan_planner::executionVersion(1);p.trajectory_id=1;
     f.execution_validator_->collision=p;f.obstacleEventIngress();
-    check(f.worker_cancels==1&&f.force_visible_side_target_,
+    check(f.worker_cancels==1&&!f.force_visible_side_target_,
       "actual_incumbent_collision_still_replans_after_normal_reference_generation_advance");
     p.version.task_id="retired_task";f.execution_validator_->collision=p;
     f.obstacleEventIngress();check(f.worker_cancels==1,
@@ -465,6 +725,41 @@ int main() {
     f.have_target_=false;p.version=scan_planner::executionVersion(2);
     f.execution_validator_->collision=p;f.obstacleEventIngress();
     check(f.worker_cancels==1,"canceled_task_collision_does_not_restart_solver");
+  }
+  {
+    SCANReplanFSM f;
+    d1max_planning_interfaces::msg::MotionValidation p;
+    p.version=scan_planner::executionVersion(f.reference_metadata_);p.trajectory_id=7;
+    f.execution_validator_->blocked=p;f.obstacleEventIngress();
+    check(f.force_visible_side_target_&&f.exec_state_==SCANReplanFSM::GEN_NEW_TRAJ&&
+      f.last_attempt_failure_phase_=="blocked_executable_entry",
+      "actual_command_entry_block_keeps_existing_side_recovery");
+  }
+  {
+    SCANReplanFSM f;
+    // Same 4 m forward window as the live configuration. A collision along
+    // that curve must not implicitly request the sub-metre recovery target.
+    f.start_pt_=f.odom_pos_={-1.,0.,.55};f.end_pt_={3.2,0.,.55};
+    f.discrete_reference_.set({f.start_pt_,f.end_pt_});f.planning_horizon_=4.;
+    GridMapTestAccess::closeCorners(*f.planner_manager_->grid_map_);
+    f.force_visible_side_target_=true;  // Unconsumed hint from an older attempt.
+    d1max_planning_interfaces::msg::TrajectoryValidation p;
+    p.version=scan_planner::executionVersion(f.reference_metadata_);p.trajectory_id=77;
+    p.reason="occupied";p.map_snapshot_revision=7;p.sequence=1;
+    f.execution_validator_->collision=p;f.obstacleEventIngress();
+    const auto original=f.discrete_reference_.points;
+    const bool forced_side=f.force_visible_side_target_;
+    const bool selected=solve(f);
+    std::cout<<"FOUR_METRE_TARGET forced_side="<<forced_side<<" selected="<<selected
+      <<" reason="<<f.local_target_query_debug_.reason<<" distance="
+      <<(f.local_target_pt_-f.start_pt_).norm()<<" target="<<f.local_target_pt_.transpose()<<'\n';
+    check(!forced_side&&selected&&
+      f.local_target_query_debug_.reason=="reference_target_nominal"&&
+      std::abs((f.local_target_pt_-f.start_pt_).norm()-4.)<1e-6,
+      "four_metre_collision_replan_clears_stale_side_hint_and_preserves_forward_target");
+    check(f.discrete_reference_.points==original&&
+      f.planner_manager_->grid_map_->getPlanningInflateOccupancy({.30,-.325,.55},0.)==1,
+      "forward_replanning_does_not_edit_global_route_or_clear_native_obstacles");
   }
   {
     SCANReplanFSM f;GridMapTestAccess::walls(*f.planner_manager_->grid_map_);
@@ -556,7 +851,7 @@ def main():
     cpp = directory/'blocked_entry_target.cpp'
     methods = '\n'.join(method(args.source, signature) for signature in
         ('  bool SCANReplanFSM::getLocalTarget(', '  double SCANReplanFSM::estimateYawFromSegment(',
-         '  double SCANReplanFSM::getOdomYaw('))
+         '  double SCANReplanFSM::getOdomYaw(', '  void SCANReplanFSM::refreshNativeEntryRecoveryIntent('))
     # Compile the exact first production FSM callback block, before polling
     # the worker. This also works on the pre-fix source, giving same-input
     # evidence rather than treating an absent new method as the old bug.
@@ -566,7 +861,20 @@ def main():
     start=source.index('  void SCANReplanFSM::'+signature)
     end=source.index('    if (pollSolveWorker()) return;',start)
     ingress=source[start:end].replace(signature, 'obstacleEventIngress()',1)+'  }\n'
-    cpp.write_text(HARNESS.replace('__METHOD__', methods).replace('__OBSTACLE_INGRESS__',ingress))
+    call=method(args.source,'  bool SCANReplanFSM::callReboundReplan(')
+    initial=call[call.index('    GridMap::Ptr target_snapshot;'):call.index('    const auto target_ms=')]
+    refresh_start=call.index('      if(local_follower_) {',call.index('// Target selection (especially a side search)'))
+    refresh=call[refresh_start:call.index('      // A slot miss did not start a solve.',refresh_start)]
+    capture_start=call.index('      const auto start=start_pt_, velocity=start_vel_, acceleration=start_acc_;')
+    capture=call[capture_start:call.index('      const bool poly=',capture_start)]
+    failure_method=method(args.source,'  void SCANReplanFSM::waitForChangedEnvironment(')
+    failure=failure_method[failure_method.index('{')+1:failure_method.index('    failed_replan_monotonic_=')]
+    cancel_method=method(args.source,'  void SCANReplanFSM::cancelSolveWorker(')
+    cancel=cancel_method[cancel_method.index('{')+1:cancel_method.index('    if (active_solve_budget_)')]
+    cpp.write_text(HARNESS.replace('__METHOD__', methods).replace('__OBSTACLE_INGRESS__',ingress)
+        .replace('__CALL_INITIAL_SELECTION__',initial).replace('__CALL_MEASURED_REFRESH__',refresh)
+        .replace('__CALL_CAPTURE__',capture).replace('__COMPLETE_SELECTION_FAILURE__',failure)
+        .replace('__CANCEL_RECOVERY__',cancel))
     metadata = args.native_build/'CMakeFiles/scan_planner_node.dir'
     variables = dict(re.findall(r'^(CXX_\w+) = (.*)$', (metadata/'flags.make').read_text(), re.M))
     include = args.source.resolve().parents[1]/'include'
@@ -591,6 +899,7 @@ def main():
                   executable=str(executable), result_code=result.returncode,
                   harness_sha256=hashlib.sha256(HARNESS.encode()).hexdigest(),
                   production_methods_sha256=hashlib.sha256((methods+ingress).encode()).hexdigest(),
+                  production_dispatch_sha256=hashlib.sha256((initial+refresh+capture+failure+cancel).encode()).hexdigest(),
                   scope='production FSM obstacle ingress, getLocalTarget, selectors, GridMap and motion sweep; passive proof delivery/acquisition; no ROS initialization')
     (directory/'result.json').write_text(json.dumps(record, indent=2)+'\n')
     return result.returncode

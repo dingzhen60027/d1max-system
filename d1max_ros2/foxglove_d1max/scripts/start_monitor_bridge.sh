@@ -3,7 +3,7 @@ set -euo pipefail
 D1MAX_MONITOR_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "${D1MAX_MONITOR_DIR}/../d1max_ros2_env.sh"
 set +u
-source /home/dndx/d1max_nav_ws/install/setup.bash
+source /home/dndx/d1max/nav_ws/install/setup.bash
 set -u
 export ZENOH_SESSION_CONFIG_URI="${D1MAX_MONITOR_DIR}/config/zenoh-live.json5"
 # Client publishing and parameter writes are absent. Only estop is callable.

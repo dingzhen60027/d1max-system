@@ -345,6 +345,37 @@ struct PlannedCurveEntry {
   Eigen::Vector3d position;
   double yaw;
 };
+
+enum class CurveCheckPhase { None, Entry, ReverseMargin, ForwardCurve };
+inline const char* curveCheckPhaseName(CurveCheckPhase phase) {
+  switch(phase) {
+    case CurveCheckPhase::Entry:return "entry";
+    case CurveCheckPhase::ReverseMargin:return "reverse_margin";
+    case CurveCheckPhase::ForwardCurve:return "forward_curve";
+    default:return "none";
+  }
+}
+// Optional facts from the SAME ordered native sweep, not another collision
+// checker. The Boolean result continues to require the complete requested
+// domain. A caller may use a forward prefix only for a witnessed Blocked
+// completion, after the entry and reverse domain are fully clear. Unknown,
+// invalid input and budget exhaustion never establish an executable prefix.
+struct CurveCheckPrefix {
+  // The first query of the actual-body entry sweep, reused as a diagnostic.
+  // A future planned splice entry is not an observation of the actual body.
+  bool actual_body_checked{false};
+  bool actual_body_clear{false};
+  bool entry_clear{false};
+  bool reverse_margin_clear{false};
+  double checked_from_time{std::numeric_limits<double>::quiet_NaN()};
+  double measured_curve_time{std::numeric_limits<double>::quiet_NaN()};
+  double last_fully_checked_time{std::numeric_limits<double>::quiet_NaN()};
+  // Upper time bound of the failed sweep segment, NOT the time of the first
+  // colliding footprint within that segment. Only last_fully_checked_time is
+  // a certified end boundary; do not drive to first_blocked_time.
+  double first_blocked_time{std::numeric_limits<double>::quiet_NaN()};
+  CurveCheckPhase first_blocked_phase{CurveCheckPhase::None};
+};
 template<class Query>
 bool wholeCurveCollisionFree(UniformBspline &curve, double resolution, double body_extent,
     Query occupied, const MeasuredBodyPose &measured, const std::string &frame,
@@ -356,7 +387,9 @@ bool wholeCurveCollisionFree(UniformBspline &curve, double resolution, double bo
     CurveCheckCompletion* completion=nullptr,
     double checked_to_time=std::numeric_limits<double>::infinity(),
     const std::optional<PlannedCurveEntry>& planned_entry={},
-    bool reuse_exact_immutable_queries=false) {
+    bool reuse_exact_immutable_queries=false,
+    CurveCheckPrefix* prefix=nullptr) {
+  if(prefix)*prefix={};
   CurveCheckCompletion completed=CurveCheckCompletion::InvalidInput;
   const auto record=[&](CurveCheckCompletion value) {completed=value;if(completion)*completion=value;return false;};
   record(completed);
@@ -384,6 +417,10 @@ bool wholeCurveCollisionFree(UniformBspline &curve, double resolution, double bo
       checked_end<measured_curve_time||checked_end>duration) return false;
   if(planned_entry&&(!planned_entry->position.allFinite()||!std::isfinite(planned_entry->yaw)||
       measured_curve_time!=0.||checked_from_time!=0.))return false;
+  if(prefix) {
+    prefix->checked_from_time=checked_from_time;
+    prefix->measured_curve_time=measured_curve_time;
+  }
   auto velocity=curve.getDerivative();
   const auto controls=velocity.getControlPoint();
   if (!std::isfinite(duration) || duration<=0. || !controls.allFinite()) return false;
@@ -400,6 +437,20 @@ bool wholeCurveCollisionFree(UniformBspline &curve, double resolution, double bo
   Eigen::Vector3d previous_position;
   double previous_yaw=0.;
   std::size_t queries=0;
+  CurveCheckPhase query_phase=CurveCheckPhase::Entry;
+  double query_segment_end=measured_curve_time;
+  const auto beginCurveSegment=[&](double from,double to) {
+    // A segment crossing the measured position must complete before the
+    // reverse margin can be certified. No optimistic partial-segment credit.
+    query_phase=from<measured_curve_time?CurveCheckPhase::ReverseMargin:CurveCheckPhase::ForwardCurve;
+    query_segment_end=to;
+  };
+  const auto completedCurveSegment=[&](double time) {
+    if(prefix) {
+      prefix->last_fully_checked_time=time;
+      prefix->reverse_margin_clear=time>=measured_curve_time;
+    }
+  };
   // Adjacent sweeps include both endpoints, and a zero-angle sweep includes
   // the same pose twice. Only an explicitly immutable geometry query may
   // reuse an EXACT consecutive clear pose within its fixed body/support scope.
@@ -413,7 +464,17 @@ bool wholeCurveCollisionFree(UniformBspline &curve, double resolution, double bo
     if(reuse_exact_immutable_queries&&last_clear_query&&
        last_clear_query->first==p&&last_clear_query->second==yaw)return true;
     const int state=occupied(p,yaw);
-    if(state!=0)return record(state==1?CurveCheckCompletion::Blocked:CurveCheckCompletion::Uncertified);
+    if(prefix&&queries==1&&!planned_entry&&query_phase==CurveCheckPhase::Entry) {
+      prefix->actual_body_checked=true;
+      prefix->actual_body_clear=state==0;
+    }
+    if(state!=0) {
+      if(state==1&&prefix&&prefix->first_blocked_phase==CurveCheckPhase::None) {
+        prefix->first_blocked_time=query_segment_end;
+        prefix->first_blocked_phase=query_phase;
+      }
+      return record(state==1?CurveCheckCompletion::Blocked:CurveCheckCompletion::Uncertified);
+    }
     if(reuse_exact_immutable_queries)last_clear_query=std::make_pair(p,yaw);
     return true;
   };
@@ -492,9 +553,13 @@ bool wholeCurveCollisionFree(UniformBspline &curve, double resolution, double bo
       headingTransitionFree(connection_position,join,connection_yaw,join_yaw,
         resolution,body_extent,query);
     if(!entry_free)return false;
+    if(prefix)prefix->entry_clear=true;
     Eigen::Vector3d previous=curve.evaluateDeBoorT(checked_from_time);
     double yaw=headingAt(checked_from_time);
+    beginCurveSegment(checked_from_time,checked_from_time);
     if (!previous.allFinite() || !std::isfinite(yaw) || !query(previous,yaw)) return false;
+    completedCurveSegment(checked_from_time);
+    double previous_time=checked_from_time;
     for (int i=0;i<=intervals;++i) {
       const double t=std::min(checked_end,duration*static_cast<double>(i)/intervals);
       if (t<=checked_from_time) continue;
@@ -503,8 +568,10 @@ bool wholeCurveCollisionFree(UniformBspline &curve, double resolution, double bo
       const Eigen::Vector3d tangent=velocity.evaluateDeBoorT(t);
       if (!position.allFinite() || !tangent.allFinite()) return false;
       const double next=bodyHeadingAtCurveTime(tangent,yaw,contract,t);
+      beginCurveSegment(previous_time,t);
       if (!headingTransitionFree(previous,position,yaw,next,resolution,body_extent,query)) return false;
-      previous=position;yaw=next;
+      completedCurveSegment(t);
+      previous=position;yaw=next;previous_time=t;
       if(t>=checked_end)break;
     }
     if(expired())return false;
@@ -526,6 +593,8 @@ bool wholeCurveCollisionFree(UniformBspline &curve, double resolution, double bo
     for (int k=0;k<=initial_turns;++k)
       if (!query(p,connection_yaw+(double(k)/initial_turns)*initial_turn)) return false;
   }
+  if(prefix)prefix->entry_clear=true;
+  double previous_time=checked_from_time;
   for (int i=0;i<=count;++i) {
     const double t=checked_from_time+checked_duration*static_cast<double>(i)/count;
     const Eigen::Vector3d p=curve.evaluateDeBoorT(t);
@@ -533,6 +602,7 @@ bool wholeCurveCollisionFree(UniformBspline &curve, double resolution, double bo
     if (!p.allFinite() || !tangent.allFinite()) return false;
     const double yaw=tangent.head<2>().norm()<1e-8 ?
         (i==0 ? connection_yaw : previous_yaw) : std::atan2(tangent.y(),tangent.x());
+    beginCurveSegment(previous_time,t);
     if (!query(p,yaw)) return false;
     if (i>0) {
       const double turn=std::atan2(std::sin(yaw-previous_yaw),std::cos(yaw-previous_yaw));
@@ -542,7 +612,8 @@ bool wholeCurveCollisionFree(UniformBspline &curve, double resolution, double bo
         if (!query(previous_position+ratio*(p-previous_position),previous_yaw+ratio*turn)) return false;
       }
     }
-    previous_position=p; previous_yaw=yaw;
+    completedCurveSegment(t);
+    previous_position=p; previous_yaw=yaw;previous_time=t;
   }
   if(expired())return false;
   record(CurveCheckCompletion::Clear);return true;

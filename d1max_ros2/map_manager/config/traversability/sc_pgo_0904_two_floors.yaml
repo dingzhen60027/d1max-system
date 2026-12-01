@@ -1,8 +1,8 @@
 schema_version: 1
 name: SC-PGO 09-04 14:34 · 双层可通行地图
 source:
-  pcd: /home/dndx/d1max_nav_ws/maps/runs/20260904_143406_bag_faster_lio_pgo_first_config/sc_pgo/optimized_map.pcd
-  poses: /home/dndx/d1max_nav_ws/maps/runs/20260904_143406_bag_faster_lio_pgo_first_config/sc_pgo/optimized_poses.txt
+  pcd: /home/dndx/d1max/nav_ws/maps/runs/20260904_143406_bag_faster_lio_pgo_first_config/sc_pgo/optimized_map.pcd
+  poses: /home/dndx/d1max/nav_ws/maps/runs/20260904_143406_bag_faster_lio_pgo_first_config/sc_pgo/optimized_poses.txt
   frame: map
   expected_points: 1300464
   accepted_loops: 0

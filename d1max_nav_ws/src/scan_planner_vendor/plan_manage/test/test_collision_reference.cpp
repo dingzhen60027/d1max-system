@@ -2,8 +2,12 @@
 #include <limits>
 #include <plan_manage/collision_reference.hpp>
 #include <plan_manage/forward_motion_boundary.hpp>
+#include <plan_manage/measured_heading_start.hpp>
 #include <bspline_opt/trajectory_timing.hpp>
 #include <path_searching/dyn_a_star.h>
+#include <iostream>
+#include <bspline_opt/bspline_optimizer.h>
+#include <bspline_opt/whole_spline_collision.hpp>
 
 using scan_planner::buildCollisionAwareReference;
 using scan_planner::collisionFreeSegment;
@@ -13,6 +17,7 @@ using Point=Eigen::Vector3d;
 
 // The production native map and search are exercised without ROS init or SDK.
 struct GridMapTestAccess {
+ static void freshReader(GridMap& map) { map.invalidateCollisionQueryCaches(); }
  static GridMap::Ptr boxMap() {
    auto map=std::make_shared<GridMap>();auto& p=map->mp_;auto& d=map->md_;
    p.resolution_=.05;p.resolution_inv_=20.;p.map_voxel_num_={160,160,40};
@@ -29,6 +34,173 @@ struct GridMapTestAccess {
    map->rebuildInflationOffsets();return map;
  }
 };
+
+namespace scan_planner {
+struct BsplineOptimizerTestAccess {
+ static void configure(BsplineOptimizer& optimizer,const GridMap::Ptr& map) {
+   // Current formal production profile (not the template's .45 m/s limit).
+   optimizer.order_=3;optimizer.lambda1_=1.;optimizer.lambda2_=1.;optimizer.lambda3_=.1;
+   optimizer.lambda4_=1.;optimizer.lambda_reference_=1.;optimizer.lambda_planar_curvature_=.2;
+   optimizer.preferred_turn_radius_=1.;optimizer.dist0_=.28;optimizer.max_vel_=.30;optimizer.max_acc_=.35;
+   optimizer.setEnvironment(map);optimizer.a_star_=std::make_shared<AStar>();
+   optimizer.a_star_->initGridMapFromEnvironment(map);
+ }
+};
+}
+
+namespace {
+struct DetourMetrics {
+ std::vector<Point> points;double milliseconds{0.},first_turn_x{100.},minimum_side{1.};
+ std::size_t queries{0};bool success{false};
+};
+DetourMetrics preferredDetour(const GridMap::Ptr& map,bool preferred,
+    const std::vector<Point>& route={{-1.5,0,.5},{3.,0,.5}}) {
+ // Like an independent production reader: both policies start with empty
+ // native query caches, so running "before" cannot prewarm only "after".
+ GridMapTestAccess::freshReader(*map);
+ AStar native;native.initGridMapFromEnvironment(map);
+ double margin=.5;
+#ifndef D1MAX_PROACTIVE_DETOUR_BASELINE
+ if(preferred) {
+   native.exchangeReferenceClearance(.15);
+   margin=scan_planner::detourApproachMargin(.5,map->queryBodyExtent(),1.,.15);
+ }
+#else
+ (void)preferred;
+#endif
+ native.setSolveBudget(std::make_shared<scan_planner::SolveBudget>(std::chrono::milliseconds(400)));
+ const scan_planner::DetourSearch search=[&](const Point& a,const Point& b) {
+   const auto status=native.AstarSearch(.05,a,b,false,true,{a.isApprox(route.front()),b.isApprox(route.back())});
+   if(status==ASTAR_RET::INIT_START_OCCUPIED)return DetourSearchResult{DetourSearchStatus::StartEndpointOccupied,{}};
+   if(status==ASTAR_RET::INIT_TARGET_OCCUPIED)return DetourSearchResult{DetourSearchStatus::TargetEndpointOccupied,{}};
+   return status==ASTAR_RET::SUCCESS?DetourSearchResult{DetourSearchStatus::Success,native.getPath()}:DetourSearchResult{};
+ };
+ const auto occupied=[&](const Point& p,double yaw){return map->getPlanningInflateOccupancy(p,yaw);};
+ DetourMetrics result;std::string reason;const auto begin=std::chrono::steady_clock::now();
+ result.success=buildCollisionAwareReference(route,.05,occupied,search,result.points,reason,margin);
+ result.milliseconds=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-begin).count();
+ result.queries=native.planningQueryCount();
+ if(!result.success)return result;
+ for(std::size_t i=1;i<result.points.size();++i) {
+   const auto a=result.points[i-1],b=result.points[i];
+   EXPECT_TRUE(collisionFreeSegment(a,b,.025,occupied));
+   if(std::abs(b.y())>.05)result.first_turn_x=std::min(result.first_turn_x,b.x());
+   // Native feasible side translation, NOT a physical-distance measurement.
+   if(b.x()>.3&&b.x()<1.4) {
+     const double yaw=std::atan2(b.y()-a.y(),b.x()-a.x());const Point normal(-std::sin(yaw),std::cos(yaw),0.);
+     for(double side:{-1.,1.}) {
+       double free=0.;for(int n=1;n<=12;++n) {
+         if(occupied(b+side*n*.025*normal,yaw)!=0)break;
+         free=n*.025;
+       }
+       result.minimum_side=std::min(result.minimum_side,free);
+     }
+   }
+ }
+ return result;
+}
+}
+
+TEST(ProactiveDetour, SameNativeBoxEarlierApproachAndSideRoomWithoutChangingOccupancy) {
+ auto map=GridMapTestAccess::boxMap();
+ for(double x=.70;x<1.;x+=.05)for(double y=-.15;y<.20;y+=.05)map->setOccupied({x,y,.5});
+ const auto before=preferredDetour(map,false),after=preferredDetour(map,true);
+ ASSERT_TRUE(before.success);ASSERT_TRUE(after.success);
+ std::cout<<"PROACTIVE_NATIVE before_ms="<<before.milliseconds<<" after_ms="<<after.milliseconds
+     <<" before_turn_x="<<before.first_turn_x<<" after_turn_x="<<after.first_turn_x
+     <<" before_side_m="<<before.minimum_side<<" after_side_m="<<after.minimum_side
+     <<" queries="<<before.queries<<"->"<<after.queries<<'\n';
+#ifndef D1MAX_PROACTIVE_DETOUR_BASELINE
+ EXPECT_LT(after.first_turn_x,before.first_turn_x-.10);
+ EXPECT_GE(after.minimum_side,before.minimum_side);
+#endif
+ EXPECT_EQ(map->getPlanningInflateOccupancy({.8,0,.5},0.),1);
+ EXPECT_TRUE(after.points.front().isApprox(Point(-1.5,0,.5)));
+ EXPECT_TRUE(after.points.back().isApprox(Point(3.,0,.5)));
+}
+
+TEST(ProactiveDetour, NarrowStraightPassageStillUsesExactNativeEdgeWithoutComfortGate) {
+ auto map=GridMapTestAccess::boxMap();
+ for(int x=-60;x<60;++x)for(double y:{-.275,.275})map->setOccupied({(x+.5)*.05,y,.5});
+ const auto before=preferredDetour(map,false),after=preferredDetour(map,true);
+ ASSERT_TRUE(before.success);ASSERT_TRUE(after.success);EXPECT_EQ(before.points,after.points);
+ EXPECT_EQ(after.queries,0U); // Clear reference does not start an A* or a comfort search.
+}
+
+TEST(ProactiveDetour, NoComfortRequirementAtActualOccupiedStartOrBlockedWall) {
+ auto map=GridMapTestAccess::boxMap();map->setOccupied({-1.5,0,.5});
+ EXPECT_FALSE(preferredDetour(map,true).success);
+}
+
+TEST(ProactiveDetour, NecessaryTightDetourRemainsTraversableWithFiniteSoftCost) {
+ auto map=GridMapTestAccess::boxMap();
+ for(int x=-60;x<70;++x)for(double y:{-.8,.8})map->setOccupied({(x+.5)*.05,y,.5});
+ for(double x=.4;x<1.2;x+=.05)for(double y=-.8;y<-.09;y+=.05)map->setOccupied({x,y,.5});
+ const auto before=preferredDetour(map,false),after=preferredDetour(map,true);
+ ASSERT_TRUE(before.success);ASSERT_TRUE(after.success);EXPECT_GT(after.queries,0U);
+ // A required turn can have less room than the comfort preference. It must
+ // stay a feasible edge, not disappear as if the hard robot were enlarged.
+ EXPECT_LT(after.minimum_side,.15);
+ std::cout<<"PROACTIVE_TIGHT before_ms="<<before.milliseconds<<" after_ms="<<after.milliseconds
+     <<" side_m="<<before.minimum_side<<"->"<<after.minimum_side<<'\n';
+}
+
+TEST(ProactiveDetour, EarlySeedPassesProductionReboundTimingAndNativeWholeCurve) {
+ auto map=GridMapTestAccess::boxMap();
+ for(double x=.70;x<1.;x+=.05)for(double y=-.15;y<.20;y+=.05)map->setOccupied({x,y,.5});
+ const auto detour=preferredDetour(map,true);ASSERT_TRUE(detour.success);
+ scan_planner::DiscreteReference path;path.set(detour.points);
+ const auto seed=scan_planner::sampleReferenceSeed(path,.3,.35,.3,.3,.20);
+ const scan_planner::CubicMotionBoundary boundary{detour.points.front(),Point(.3,0,0),Point::Zero(),
+     detour.points.back(),Point(.3,0,0),Point::Zero()};
+ auto cp=scan_planner::fitCubicWithFixedBoundary(seed.samples,seed.dt,boundary);
+ scan_planner::BsplineOptimizer optimizer;scan_planner::BsplineOptimizerTestAccess::configure(optimizer,map);
+ auto budget=std::make_shared<scan_planner::SolveBudget>(std::chrono::milliseconds(400));
+ optimizer.setSolveBudget(budget);optimizer.reference_path_samples_=seed.samples;
+ scan_planner::SplineHeadingContract heading;heading.measured_heading_enabled=true;
+ heading.policy=scan_planner::BodyHeadingPolicy::PathTangent;heading.measured_yaw=0.;
+ heading.align_then_forward=true;heading.body_extent=map->queryBodyExtent();
+ optimizer.setPreviewHeadingContract(heading);optimizer.initControlPointsWithSpline(cp,seed.dt);
+ ASSERT_TRUE(optimizer.controlPointsInitialized());Eigen::MatrixXd optimized;
+ ASSERT_TRUE(optimizer.BsplineOptimizeTrajRebound(optimized,seed.dt));
+ scan_planner::UniformBspline curve(optimized,3,seed.dt);
+ const auto timing=scan_planner::refineTimingWithFixedBoundary(curve,boundary,.3,.35,
+   [&](Eigen::MatrixXd& trial,double interval) {
+     scan_planner::UniformBspline proposed(trial,3,interval);optimizer.ref_pts_.clear();
+     for(int i=0;i<=trial.cols()-3;++i)optimizer.ref_pts_.push_back(proposed.evaluateDeBoorT(i*interval));
+     Eigen::MatrixXd out;const bool ok=optimizer.BsplineOptimizeTrajRefine(trial,interval,out);
+     if(ok)trial=out;
+     return ok;
+   },8,std::nullopt,[&]{return budget->allowed();},true);
+ ASSERT_TRUE(timing.success);
+ const auto checked=scan_planner::checkWholeSplineCollision(curve,.05,
+   [&](const Point& p,double yaw){return map->getPlanningInflateOccupancy(p,yaw);},50000,heading);
+ ASSERT_EQ(checked.state,scan_planner::SplineCollisionState::Clear);
+ auto velocity=curve.getDerivative();auto acceleration=velocity.getDerivative();
+ EXPECT_LT((curve.evaluateDeBoorT(0.)-boundary.start_position).norm(),1e-8);
+ EXPECT_LT((velocity.evaluateDeBoorT(0.)-Point(.3,0,0)).norm(),1e-8);
+ EXPECT_LT(acceleration.evaluateDeBoorT(0.).norm(),1e-8);
+ double turn_x=100.;
+ for(int i=0;i<=400;++i) {const auto p=curve.evaluateDeBoorT(curve.getTimeSum()*i/400.);
+   if(std::abs(p.y())>.05)turn_x=std::min(turn_x,p.x());}
+ std::cout<<"PROACTIVE_CURVE first_turn_x="<<turn_x<<" duration="<<curve.getTimeSum()
+     <<" speed_bound="<<scan_planner::derivativeControlBound(velocity)
+     <<" acceleration_bound="<<scan_planner::derivativeControlBound(acceleration)<<'\n';
+ EXPECT_LT(turn_x,0.); // obstacle starts at x=.70, long body needs earlier steering.
+}
+
+#ifndef D1MAX_PROACTIVE_DETOUR_BASELINE
+TEST(ProactiveDetour, GeometryDerivedMarginDoesNotFlattenStairsAndPreferenceRestores) {
+ EXPECT_GT(scan_planner::detourApproachMargin(.5,.55,1.,.15),1.);
+ EXPECT_DOUBLE_EQ(scan_planner::detourApproachMargin(.5,.55,1.,0.),.5);
+ EXPECT_TRUE(scan_planner::levelReference({{0,0,.5},{3,0,.5}},.05));
+ EXPECT_FALSE(scan_planner::levelReference({{0,0,.5},{1,0,1.},{2,0,1.}},.05));
+ auto map=GridMapTestAccess::boxMap();AStar native;native.initGridMapFromEnvironment(map);
+ EXPECT_DOUBLE_EQ(native.exchangeReferenceClearance(.15),0.);
+ EXPECT_DOUBLE_EQ(native.exchangeReferenceClearance(0.),.15);
+ EXPECT_THROW(native.exchangeReferenceClearance(-.1),std::invalid_argument);
+}
+#endif
 
 TEST(CollisionReference, NativeBoxDetourDoesNotRepeatOrientationBlockedDeparture) {
  // The reference tangent is horizontal. A nearby occupied voxel is outside
@@ -589,4 +761,116 @@ TEST(CollisionReference, NonfiniteSearchPointIsRejected) {
   EXPECT_FALSE(buildCollisionAwareReference(sameCellReference,.1,horizontalFootprintBlocked,
       search,result,reason,0.));
   EXPECT_EQ(reason,"failed_reference_search_collision");
+}
+
+namespace {
+// The dog rests 0.5 rad off a straight +x route. One cell lies front-right:
+// the measured pose is clear, but turning in place to the route clips it.
+struct BlockedTurn {
+  GridMap::Ptr map=GridMapTestAccess::boxMap();
+  Point start{0.,0.,.5};double yaw=.5;
+  std::vector<Point> route{{0.,0.,.5},{3.,0.,.5}};
+  BlockedTurn(){map->setOccupied({.53,-.13,.5});}
+  bool free(const Point& p,double y) const {return map->getPlanningInflateOccupancy(p,y)==0;}
+  scan_planner::ForwardMotionBoundary boundary(const Point& velocity) const {
+    return scan_planner::selectForwardMotionBoundary(start,velocity,route,true,false,yaw);
+  }
+  std::optional<scan_planner::MeasuredHeadingStart> seed(const Point& velocity) const {
+    return scan_planner::measuredHeadingStart(boundary(velocity),start,velocity,yaw,.02,.05,
+        map->queryBodyExtent(),[this](const Point& p,double y){return free(p,y);});
+  }
+  scan_planner::SplineHeadingContract heading() const {
+    scan_planner::SplineHeadingContract h;h.measured_heading_enabled=true;h.measured_yaw=yaw;
+    h.policy=scan_planner::BodyHeadingPolicy::PathTangent;h.align_then_forward=true;
+    h.body_extent=map->queryBodyExtent();return h;
+  }
+};
+}
+
+TEST(MeasuredHeadingStart,BlockedInPlaceTurnStartsForwardAlongTheMeasuredHeading) {
+  BlockedTurn f;const Point jitter(.004,-.003,0.);
+  ASSERT_TRUE(f.free(f.start,f.yaw));ASSERT_FALSE(f.free(f.start,0.));
+  ASSERT_FALSE(scan_planner::headingTransitionFree(f.start,f.start,f.yaw,0.,.05,f.map->queryBodyExtent(),
+      [&](const Point& p,double y){return f.free(p,y);}));
+  ASSERT_LT(f.boundary(jitter).velocity.head<2>().norm(),.02);  // Near rest: today's start turns in place.
+  const auto seed=f.seed(jitter);ASSERT_TRUE(seed);
+  const Point h(std::cos(f.yaw),std::sin(f.yaw),0.);
+  EXPECT_NEAR(seed->velocity.normalized().dot(h),1.,1e-12);
+  EXPECT_GE(seed->velocity.norm(),.025-1e-12);EXPECT_LE(seed->velocity.norm(),.04+1e-12);
+  EXPECT_LE(seed->residual_mps,.8*scan_planner::measured_candidate_join_velocity_tolerance_mps);
+  EXPECT_NEAR(seed->route_yaw,0.,1e-12);
+}
+
+TEST(MeasuredHeadingStart,ClearTurnBlockedBodyRouteBehindOrMotionKeepTheOriginalStart) {
+  const Point jitter(.004,-.003,0.);
+  {BlockedTurn f;f.map=GridMapTestAccess::boxMap();EXPECT_FALSE(f.seed(jitter));}  // Turn is clear.
+  {BlockedTurn f;f.map->setOccupied({.25,.2,.5});ASSERT_FALSE(f.free(f.start,f.yaw));
+   EXPECT_FALSE(f.seed(jitter));}                                                  // Body itself blocked.
+  {BlockedTurn f;f.route={{0.,0.,.5},{-3.,0.,.5}};EXPECT_FALSE(f.seed(jitter));}   // Route behind.
+  {BlockedTurn f;EXPECT_FALSE(f.seed(Point(.06,0.,0.)));}                          // Already moving.
+  {BlockedTurn f;EXPECT_FALSE(f.seed(Point(0.,-.04,0.)));}                         // Outside the join budget.
+}
+
+TEST(MeasuredHeadingStart,SeededCurveNeedsNoInPlaceTurnWhileZeroStartFailsAtItsTurn) {
+  BlockedTurn f;const auto seed=f.seed(Point(.004,-.003,0.));ASSERT_TRUE(seed);
+  const auto heading=f.heading();const double ts=.3;
+  const Point h(std::cos(f.yaw),std::sin(f.yaw),0.);
+  const auto curve=[&](const Point& v,const std::vector<Point>& tail) {
+    Eigen::MatrixXd cp(3,3+tail.size());
+    cp.col(0)=f.start-v*ts;cp.col(1)=f.start;cp.col(2)=f.start+v*ts;
+    for(std::size_t i=0;i<tail.size();++i)cp.col(3+i)=tail[i];
+    return scan_planner::UniformBspline(cp,3,ts);
+  };
+  const auto query=[&](const Point& p,double y){return f.map->getPlanningInflateOccupancy(p,y);};
+  // Today's near-rest start: zero velocity, then straight toward the route.
+  auto zero_curve=curve(Point::Zero(),{{.2,0.,.5},{.5,0.,.5},{.8,0.,.5}});
+  const auto zero=scan_planner::checkWholeSplineCollision(zero_curve,.05,query,50000,heading);
+  EXPECT_EQ(zero.state,scan_planner::SplineCollisionState::Collision);
+  EXPECT_LE(zero.time,1e-12);  // The in-place alignment, before any travel.
+  // Seeded start: forward along the heading, then a gentle bend to the route.
+  std::vector<double> start_yaws;
+  const auto recorded=[&](const Point& p,double y) {
+    if((p-f.start).norm()<1e-9)start_yaws.push_back(y);return query(p,y);
+  };
+  auto forward_curve=curve(seed->velocity,
+      {f.start+.2*h,f.start+.45*h,f.start+.7*h,{.95,.45,.5},{1.3,.4,.5},{1.7,.25,.5},{2.1,.1,.5},
+       {2.5,0.,.5},{2.8,0.,.5}});
+  const auto forward=scan_planner::checkWholeSplineCollision(forward_curve,.05,recorded,50000,heading);
+  EXPECT_EQ(forward.state,scan_planner::SplineCollisionState::Clear);
+  ASSERT_FALSE(start_yaws.empty());
+  for(const double y:start_yaws)EXPECT_NEAR(y,f.yaw,1e-9);  // No turn at the start pose.
+}
+
+TEST(MeasuredHeadingStart, ReferenceInitializerReroutesWhenTheFirstTurnAloneIsBlocked) {
+  auto map=GridMapTestAccess::boxMap();
+  const Point start(.025,.025,.525),end(.025,1.025,.525);
+  map->setOccupied(start+Point(.325,.325,0.));
+  const auto budget=std::make_shared<scan_planner::SolveBudget>(std::chrono::milliseconds(400));
+  const double north=std::acos(-1.)*.5;
+  const auto turn=[&](double bearing){
+    return scan_planner::stationaryReferenceTurnOccupancy(*map,start,0.,bearing,map->queryBodyExtent(),budget);
+  };
+  const auto direct=[&](const Point& p,double yaw){return map->getPlanningInflateOccupancy(p,yaw);};
+  ASSERT_TRUE(collisionFreeSegment(start,end,.025,direct));
+  ASSERT_EQ(turn(north),1);
+  AStar native;native.initGridMapFromEnvironment(map);native.setSolveBudget(budget);
+  const ExactReferenceDeparture departure{{0.,0.,0.},turn};
+  const auto occupied=[&](const Point& p,double yaw){
+    const int state=direct(p,yaw);
+    return state==0&&(p-start).squaredNorm()<=1e-18?turn(yaw):state;
+  };
+  int calls=0;
+  const auto search=[&](const Point& a,const Point& b){
+    ++calls;
+    const bool at_start=(a-start).norm()<=1e-9;
+    const auto outcome=native.AstarSearch(.05,a,b,false,true,{at_start,true},at_start?&departure:nullptr);
+    return DetourSearchResult{outcome==ASTAR_RET::SUCCESS?DetourSearchStatus::Success:DetourSearchStatus::Failure,
+                              native.getPath()};
+  };
+  std::vector<Point> guide;std::string reason;
+  ASSERT_TRUE(buildCollisionAwareReference({start,end},.05,occupied,search,guide,reason))<<reason;
+  EXPECT_GT(calls,0);ASSERT_GT(guide.size(),2u);
+  EXPECT_TRUE(guide.front().isApprox(start));EXPECT_TRUE(guide.back().isApprox(end));
+  const Point first=guide[1]-guide.front();
+  EXPECT_EQ(turn(std::atan2(first.y(),first.x())),0);
 }
