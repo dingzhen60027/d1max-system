@@ -27,7 +27,15 @@ struct BsplineOptimizerTestAccess {
 namespace {
 namespace sdk=d1monitor::execution3;
 constexpr double dt=.05;
-struct RollingPolicy {t::Config control;sdk::SdkInputMapping mapping;};
+struct RollingPolicy {
+  t::Config control;sdk::SdkInputMapping mapping;
+  // Linear basis: the sole writer divides by these measured per-axis scales.
+  double forward_scale=1.,lateral_scale=1.,yaw_scale=1.;
+  sdk::SdkMoveFractions fractions(double vx,double vy,double wz)const {
+    return mapping.enabled?sdk::mappedSdkFractions(vx,vy,wz,"holonomic_xyyaw",mapping,control.max_speed,control.max_yaw_rate):
+      sdk::sdkMoveFractions(vx,vy,wz,"holonomic_xyyaw",forward_scale,lateral_scale,yaw_scale);
+  }
+};
 RollingPolicy rollingPolicy() {
   const char* root=std::getenv("D1MAX_ROLLING_SOURCE");
   if(!root)throw std::runtime_error("D1MAX_ROLLING_SOURCE is required");
@@ -45,14 +53,20 @@ RollingPolicy rollingPolicy() {
   c.steering_error_scale_rad=y["steering_error_scale_rad"].as<double>();
   c.velocity_damping_gain=y["velocity_damping_gain"].as<double>();c.yaw_damping_gain=y["yaw_damping_gain"].as<double>();
   c.max_input_rate=y["max_input_rate_per_s"].as<double>();c.max_input_acceleration=y["max_input_acceleration_per_s2"].as<double>();
-  const auto& m=j.at("sdk_input_mapping");
-  if(m.at("schema_version")!=4)throw std::runtime_error("production V4 mapping required");
-  p.mapping.enabled=p.mapping.component_cap=p.mapping.continuous_command_ratio=true;
-  const auto axis=[](const auto& from,auto& to){to.effective_fraction=from.at("effective_fraction");
-    to.maximum_fraction=from.at("maximum_fraction");to.blend_demand_ratio=from.at("blend_demand_ratio");};
-  axis(m.at("planar"),p.mapping.planar);axis(m.at("yaw"),p.mapping.yaw);
-  c.forward_response={c.max_speed,p.mapping.planar.effective_fraction,p.mapping.planar.maximum_fraction,p.mapping.planar.blend_demand_ratio};
-  c.yaw_response={c.max_yaw_rate,p.mapping.yaw.effective_fraction,p.mapping.yaw.maximum_fraction,p.mapping.yaw.blend_demand_ratio};
+  const auto& measured=j.at("measurements");
+  p.forward_scale=measured.at("forward_scale_mps");p.yaw_scale=measured.at("yaw_scale_radps");
+  p.lateral_scale=measured.at("lateral_metres_per_fraction");
+  if(j.contains("sdk_input_mapping")) {
+    // Operator V4 contract (the default profile); a linear-basis profile has no mapping.
+    const auto& m=j.at("sdk_input_mapping");
+    if(m.at("schema_version")!=4)throw std::runtime_error("V4 mapping required when a mapping is declared");
+    p.mapping.enabled=p.mapping.component_cap=p.mapping.continuous_command_ratio=true;
+    const auto axis=[](const auto& from,auto& to){to.effective_fraction=from.at("effective_fraction");
+      to.maximum_fraction=from.at("maximum_fraction");to.blend_demand_ratio=from.at("blend_demand_ratio");};
+    axis(m.at("planar"),p.mapping.planar);axis(m.at("yaw"),p.mapping.yaw);
+    c.forward_response={c.max_speed,p.mapping.planar.effective_fraction,p.mapping.planar.maximum_fraction,p.mapping.planar.blend_demand_ratio};
+    c.yaw_response={c.max_yaw_rate,p.mapping.yaw.effective_fraction,p.mapping.yaw.maximum_fraction,p.mapping.yaw.blend_demand_ratio};
+  }
   c.validate();p.mapping.validate();return p;
 }
 w::TaggedBspline rollingTag(unsigned id,const w::ExecutionVersion& v,double x,double now) {
@@ -72,6 +86,7 @@ struct RollingFixture {
   Native native{Native::PassiveLedger{},pool,"odom","isolated_mock",false,false,true};
   t::LocalFollower follower{policy.control,"isolated_mock",std::string(64,'d'),false};GridMap map;
   scan_planner::SplineHeadingContract heading;w::ReferenceProposal reference=proposal();
+  SimulatedNativePipeline pipeline;
   unsigned generation=1,curve_id=1;double x=0.,vx=.3;
   bool heading_noise=false;
   std::optional<w::LocalTrajectoryCommit> delivery;
@@ -82,6 +97,7 @@ struct RollingFixture {
     scan_planner::BrakingModel b{.3,.5,.4,.08,.20,.5,.01,.03,std::string(64,'d')};
     b.kinematic_profile=scan_planner::KinematicProfile::HolonomicXYYaw;b.lateral_distance=.08;b.command_pipeline_bound=.1;
     Access::braking(native,b);Access::geometryPolicy(native,true);GridMapTestAccess::configure(map,true,600);
+    pipeline.bind(native,reference.version);
     heading.measured_heading_enabled=true;heading.policy=scan_planner::BodyHeadingPolicy::PathTangent;
     heading.measured_yaw=0.;heading.body_extent=.53;
     reference.goal_position.x=7.;installReference(100.);acquire(100.);
@@ -108,6 +124,7 @@ struct RollingFixture {
     EXPECT_TRUE(follower.body(o,now,now-90.));
     geometry_msgs::msg::Twist twist;twist.linear.x=vx;native.body({o.position,o.orientation,now,"odom"},twist,o.source_stamp_ns);
     GridMapTestAccess::acquire(map,o.source_stamp_ns);follower.controller().refreshMeasuredProgress(now);
+    pipeline.sample(map,o.source_stamp_ns);
     native.progressAt(t::trackingProgress(follower.controller(),policy.control,now,follower.status(now)),now);
   }
   bool prepare(double now,double solve_delay=.4) {
@@ -222,8 +239,7 @@ void checkHealthyWindows(bool rolling) {
     if(!f.pending&&!f.delivery&&i>40&&due)
       ASSERT_TRUE(f.prepare(now))<<f.follower.candidateReason();
     bool committed=false;const auto output=f.tick(now,i,committed);ASSERT_TRUE(output)<<f.follower.controller().reason();
-    const auto& v=output->velocity;const auto mapped=sdk::mappedSdkFractions(v.linear.x,v.linear.y,v.angular.z,
-      "holonomic_xyyaw",f.policy.mapping,c.max_speed,c.max_yaw_rate);
+    const auto& v=output->velocity;const auto mapped=f.policy.fractions(v.linear.x,v.linear.y,v.angular.z);
     EXPECT_DOUBLE_EQ(v.linear.y,0.);EXPECT_DOUBLE_EQ(mapped.left_right,0.);
     EXPECT_EQ(output->body_source_stamp,t::stamp(now));EXPECT_EQ(output->source_stamp,t::stamp(now));
     const double acceleration=(v.linear.x-previous)/dt,jerk=(acceleration-previous_acc)/dt;
@@ -297,8 +313,7 @@ TEST(RollingFollowerNative, NoSuccessorOrOnlyReservedOrRejectedSuccessorNeverExt
       EXPECT_FALSE(committed);EXPECT_EQ(f.follower.controller().trajectoryId(),1);
       EXPECT_EQ(f.native.committedTrajectory(),1);
       const auto& v=output->velocity;EXPECT_DOUBLE_EQ(v.linear.y,0.);
-      const auto mapped=sdk::mappedSdkFractions(v.linear.x,v.linear.y,v.angular.z,
-        "holonomic_xyyaw",f.policy.mapping,c.max_speed,c.max_yaw_rate);
+      const auto mapped=f.policy.fractions(v.linear.x,v.linear.y,v.angular.z);
       EXPECT_LE(f.x,4.03); // Physical response assumption remains within the finite endpoint.
       if(i>40&&v.linear.x==0.&&f.vx<=.03)++zero_samples;else zero_samples=0;
       f.follower.controller().recordAppliedOutput(v.linear.x,v.linear.y,v.angular.z,now,now-90.);
@@ -347,6 +362,7 @@ void checkTenHzResults(double candidate_phase,double ack_delay,bool inject_failu
       f.follower.controller().refreshMeasuredProgress(now);
       f.native.progressAt(t::trackingProgress(f.follower.controller(),c,now,f.follower.status(now)),now);
       if(event%40==0)GridMapTestAccess::acquire(f.map,acquired.source_stamp_ns);
+      f.pipeline.sample(f.map,acquired.source_stamp_ns);
     }
     while(!replies.empty()&&replies.front().at<=now+1e-9) {
       const auto reply=replies.front().message;replies.pop_front();
@@ -414,8 +430,7 @@ void checkTenHzResults(double candidate_phase,double ack_delay,bool inject_failu
     f.native.demandAt(demand,ns,[&](const auto& message){command=message;});
     ASSERT_TRUE(command)<<demand.reason;
     const auto& v=command->velocity;
-    const auto mapped=sdk::mappedSdkFractions(v.linear.x,v.linear.y,v.angular.z,
-      "holonomic_xyyaw",f.policy.mapping,c.max_speed,c.max_yaw_rate);
+    const auto mapped=f.policy.fractions(v.linear.x,v.linear.y,v.angular.z);
     EXPECT_DOUBLE_EQ(v.linear.y,0.);EXPECT_DOUBLE_EQ(mapped.left_right,0.);
     const auto acquired_ns=f.follower.controller().odometry().source_stamp_ns;
     EXPECT_EQ(t::timeNs(command->body_source_stamp),acquired_ns);

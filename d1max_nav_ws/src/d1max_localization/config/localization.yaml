@@ -108,7 +108,13 @@ lio_localizer:
     limits.correction_timeout: 0.75
     limits.max_speed: 4.0  # anomaly guard, NOT an accepted operating speed
     limits.max_angular_rate: 5.0
-    limits.recovery_after: 1.0
+    # Seconds without an accepted map correction before the localizer gives up
+    # tracking and re-acquires with a NEW seed. A new seed is a new localization
+    # identity, which ends the running navigation task. LIO keeps odom accurate
+    # over a few seconds, and local control runs in odom, so a short ICP outage
+    # must not end the task. Field logs: all 5 hard_localization_lost failures
+    # were re-seeds after ~1 s of non-converging or rejected ICP while moving.
+    limits.recovery_after: 4.0
     limits.recovery_interval: 3.0
     limits.recovery_horizon: 15.0
     limits.recovery_attempts: 3

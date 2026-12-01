@@ -1,5 +1,10 @@
 # D1 Max navigation workspace
 
+Local project root: `/home/dndx/d1max/`. This workspace is `nav_ws/`;
+the Web/SDK platform and Qt remote are its siblings `platform/` and `sdk_remote/`.
+See [project layout](../README.md). Old workspace paths are compatibility aliases,
+not additional checkouts or launch workflows.
+
 BehaviorTree.CPP owns the navigation task: localization, 3D goal, fixed global
 route, continuous local reference, candidate planning/validation, tracking,
 safety and the sole SDK writer. PCT and SCAN are the current replaceable backends.
@@ -7,6 +12,20 @@ The architecture targets indoor/outdoor, multi-floor navigation. Single-floor
 runs are only the current test scope, not a separate architecture. Roots come
 from the environment (`deploy/d1max.env.example`), floors from map manifests;
 each release/profile still limits execution to its actually verified coverage.
+
+## Architecture
+
+The command path, from goal to robot motion. Orange is the only path that moves
+the robot; dashed lines report back to the task owner.
+
+![Command path: RViz goal → BT navigator → action adapters / global planner → reference manager → SCAN planner and validator → LocalFollower → SDK writer → robot](docs/design/ARCHITECTURE_MAP_command_path.svg)
+
+Sensing and state estimation that feed it:
+
+![Sensing: lidars and IMU → lidar adapter → Faster-LIO → ICP localizer → EKF/output node → all consumers; per-sensor rays → ray projector → SCAN GridMap](docs/design/ARCHITECTURE_MAP_sensing.svg)
+
+The full [architecture map](docs/design/ARCHITECTURE_MAP.html) (download and open
+locally) adds each module's role, timing and failure behaviour.
 
 ## Development mainline
 

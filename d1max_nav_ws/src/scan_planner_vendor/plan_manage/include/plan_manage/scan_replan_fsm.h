@@ -128,7 +128,13 @@ namespace scan_planner
     rclcpp::Publisher<ew::LocalTrajectoryCommit>::SharedPtr execution_local_commit_result_pub_;
     rclcpp::Subscription<ew::TaskExecutionLease>::SharedPtr execution_task_lease_sub_;
     bool force_visible_side_target_{false},blocked_entry_replan_pending_{false};
+    bool prefer_forward_entry_recovery_{false};
+    void refreshNativeEntryRecoveryIntent();
     std::optional<std::pair<ew::ExecutionVersion,std::int64_t>> collision_replan_incumbent_;
+    // Immutable input of the submitted solve, not the current recovery intent.
+    // A clear/blocked observation may change the intent while this one worker
+    // still owns its already selected entry reference and original deadline.
+    std::shared_ptr<const std::pair<ew::ExecutionVersion,std::int64_t>> solve_entry_recovery_incumbent_;
     Eigen::Vector3d blocked_entry_position_{Eigen::Vector3d::Zero()};
     rclcpp::Publisher<ew::ReferenceReceipt>::SharedPtr execution_receipt_pub_;
     rclcpp::CallbackGroup::SharedPtr execution_control_group_;
@@ -140,6 +146,7 @@ namespace scan_planner
       std::int64_t body_source_ns{0};
     };
     std::future<WorkerResult> solve_future_;
+    CandidateCollisionHorizon collision_horizon_;
     std::optional<CompletedOwnerSolve<WorkerResult>> completed_solve_;
     std::optional<RetiredOwnerSolveFailure> retired_solve_failure_;
     SolveBudget::Ptr active_solve_budget_;
@@ -167,6 +174,7 @@ namespace scan_planner
     bool require_schema_v2_{false};
     bool planning_only_{false};
     bool local_follower_{false};
+    bool approach_reversing_portal_{false};
     bool fixed_stair_reference_continuity_{false};
     PlanningVisualization::Ptr visualization_;
     scan_planner_msgs::msg::DataDisp data_disp_;

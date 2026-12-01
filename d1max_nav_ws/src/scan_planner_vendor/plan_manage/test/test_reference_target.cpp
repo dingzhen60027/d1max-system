@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <plan_manage/final_endpoint_reseed.hpp>
 #include <plan_manage/reference_target.hpp>
 #include <plan_manage/collision_reference.hpp>
 
@@ -358,4 +359,27 @@ TEST(ReferenceTarget, EndpointMustBeObservedAtTheSearchApproachHeading) {
   const auto none=selectReferenceTarget(path,body,0.,2.,{},
       [](const Point &,double yaw){return std::abs(yaw)>1e-3 ? 2:0;});
   EXPECT_FALSE(none.valid);
+}
+
+TEST(ReferenceTarget, ShortReversingPortalRemainsAnIntermediateCollisionCheckedSolve) {
+  const auto incoming=line(1.);ReferenceTargetOptions options;options.reversing_portal=true;
+  for(double gap:{.125,.15,.175,.199,.20}) {
+    const Point body(1.-gap,0.,.55);
+    const auto target=selectReferenceTarget(incoming,body,1.-gap,4.,options,freeMap);
+    ASSERT_TRUE(target.valid)<<gap;ASSERT_EQ(target.reason,"reference_target_reversing_portal");
+    EXPECT_TRUE(target.point.isApprox(incoming.points.back()));
+    const auto points=incoming.slice(1.-gap,target.arc,body);
+    EXPECT_TRUE(scan_planner::shortPortalApproachAllowed(true,points,body,target.point,false));
+    EXPECT_FALSE(scan_planner::shortPortalApproachAllowed(false,points,body,target.point,false));
+    EXPECT_FALSE(scan_planner::shortPortalApproachAllowed(true,points,body,target.point,true));
+    for(int blocked:{-1,1,2}) {
+      const auto bad=selectReferenceTarget(incoming,body,1.-gap,4.,options,
+          [blocked](const Point&,double){return blocked;});
+      EXPECT_FALSE(bad.valid);EXPECT_EQ(bad.first_blocked_value,blocked);
+    }
+    std::vector<Point> seed;std::string reason;
+    EXPECT_FALSE(scan_planner::buildCollisionAwareReference(points,.01,
+        [=](const Point& p,double){return p.x()>1.-gap*.7&&p.x()<1.-gap*.3?1:0;},
+        [](const Point&,const Point&){return std::vector<Point>{};},seed,reason));
+  }
 }

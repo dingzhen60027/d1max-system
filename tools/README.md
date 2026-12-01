@@ -13,11 +13,13 @@
 
 ```bash
 bash tools/sync-workspaces.sh \
-  --app-root '/home/dndx/智元四足机器人D1 Max二次开发文档资料包v0.1.0' \
-  --nav-root /home/dndx/d1max_nav_ws
+  --app-root "$HOME/d1max/platform" \
+  --nav-root "$HOME/d1max/nav_ws" \
+  --remote-root "$HOME/d1max/sdk_remote" \
+  --skip-experiments
 ```
 
-审核差异后，在同一命令末尾添加 `--apply`。仅复制源码、配置和根目录两个入口脚本：
+审核差异后，在同一命令末尾添加 `--apply`。`--remote-root` 用于同步独立遥控器的 Qt/CLI 源码、启动脚本与测试。
 
 大规模运行实验已有封存源码、会话参数时，使用 `--skip-experiments` 排除整个实验树；
 需公开的验证记录单独审阅后纳入 `docs/verification/`，避免复制历史运行包和重复源码。

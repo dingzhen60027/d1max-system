@@ -68,6 +68,34 @@ public:
 private:
   int side_{0};
 };
+// Rear-goal acquisition is not ordinary path steering. cos^2 alone starts
+// advancing as soon as the direction enters the front hemisphere; after the
+// SDK response map even that small demand can produce a wide turning arc.
+// Remember this maneuver independently of the left/right choice above. Keep
+// translation at zero until the existing heading threshold, then blend back
+// to the unchanged following law over its existing half-threshold interval.
+// Only a genuinely rear ACCEPTED path can enter; front-path cross-track noise
+// cannot engage it. Use both headings so lateral feedback cannot accidentally
+// release a body still sideways to its path. This owns neither yaw choice,
+// command derivatives, collision authority nor a timeout/task lifecycle.
+class RearTurnTranslation {
+public:
+  double weight(double path_error,double steering_error,double threshold) {
+    if(!std::isfinite(path_error)||!std::isfinite(steering_error)||
+       !std::isfinite(threshold)||threshold<=0.)return 0.;
+    constexpr double pi=3.14159265358979323846;
+    const double path=std::abs(std::atan2(std::sin(path_error),std::cos(path_error)));
+    if(path>pi/2.)active_=true;
+    if(!active_)return 1.;
+    const double remaining=std::max(path,std::abs(steering_error));
+    if(remaining<=.5*threshold) {active_=false;return 1.;}
+    return headingTranslationWeight(remaining,threshold);
+  }
+  bool active()const{return active_;}
+  void reset(){active_=false;}
+private:
+  bool active_{false};
+};
 // Anticipate only the ACCEPTED reference's bending. The chord starts at the
 // measured curve projection, not at the actual body: putting body cross-track
 // error here would duplicate the separate soft feedback below. For a circle,

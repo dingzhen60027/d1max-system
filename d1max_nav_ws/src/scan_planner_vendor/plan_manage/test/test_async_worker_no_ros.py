@@ -12,6 +12,19 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+# Passive wire storage only: the extracted submit code copies this complete
+# identity unchanged. The native ledger tests exercise identity comparison and
+# authorization using the actual generated ROS message.
+WIRE_IDENTITY = r'''
+namespace ew {struct ExecutionVersion {
+  std::uint32_t schema_version=3;
+  std::string session_id,task_id,route_id,route_hash,map_version_id;
+  std::string localization_seed_id,segment_id,anchor_id;
+  std::uint64_t localization_epoch=0,reference_generation=0,anchor_revision=0,
+    context_sequence=0,map_geometry_revision=0;
+};}
+'''
+
 HARNESS = r'''
 #include <plan_env/solve_budget.hpp>
 #include <plan_manage/candidate_adoption.hpp>
@@ -30,6 +43,7 @@ struct Time {double value=100.;double seconds() const{return value;}
 namespace builtin_interfaces {namespace msg {using Time=::Time;}}
 struct Node {Time now() const{return {};}};
 namespace scan_planner {
+__WIRE_IDENTITY__
 struct CollisionSnapshotPool {enum class SolverPublication {Deferred,Unchanged,Published};};
 // Passive instrumentation of the binding boundary only. Native scope/map
 // tests separately execute the actual OBB collision implementation.
@@ -98,6 +112,7 @@ public:
   std::uint64_t solve_generation_=7,reference_generation_=7;
   bool have_target_=true,have_odom_=true,flag_escape_emergency_=false;
   bool planning_only_=false,local_follower_=false;int reference_metadata_=1;
+  bool force_visible_side_target_=false,prefer_forward_entry_recovery_=false;
   int executionVersion(int v)const{return v;}
   std::unique_ptr<Validator> execution_validator_=std::make_unique<Validator>();
   Node clock;Node *node_=&clock;
@@ -124,6 +139,7 @@ public:
       ++solver_published;if(!solver_available)return CollisionSnapshotPool::SolverPublication::Deferred;
       solver_value=source;have_solver_value=true;return CollisionSnapshotPool::SolverPublication::Published;}
   } snapshot_pool_;
+  CandidateCollisionHorizon collision_horizon_;
   std::string last_attempt_failure_phase_;
   Time last_odom_time_{99.9};double odom_timeout_=.5;
   int solve_attempt_header_=1,replan_fail_count_=0,attempts=0,waits=0,publishes=0,transitions=0;
@@ -182,6 +198,9 @@ struct SnapshotRefreshProbe {
   std::unique_ptr<Worker> solve_worker_=std::make_unique<Worker>();
   Sample newest{{1.,2.,.55},{.3,.01,0.},{.02,0.,0.},99980000000LL};
   Time last_odom_time_{99.7};bool local_follower_=true,target_valid=true,advance_during_target=false;
+  bool force_visible_side_target_=false,prefer_forward_entry_recovery_=false;
+  std::optional<std::pair<ew::ExecutionVersion,std::int64_t>> collision_replan_incumbent_;
+  std::shared_ptr<const std::pair<ew::ExecutionVersion,std::int64_t>> solve_entry_recovery_incumbent_;
   int target_rebuilds=0,cancellations=0,submissions=0;
   Eigen::Vector3d start_pt_{0.,2.,.55},start_vel_{.1,0.,0.},start_acc_=Eigen::Vector3d::Zero();
   Eigen::Vector3d local_target_pt_{4.,2.,.55},local_target_vel_=Eigen::Vector3d::Zero();
@@ -314,6 +333,18 @@ int main(){
     f.publishMapSnapshots();
     expect(f.snapshot_pool_.replica_published==1&&f.execution_validator_->snapshot_wakes==1,
       "unchanged_replica_neither_recopies_nor_repeatedly_wakes_reader");
+  }
+  {
+    F f;std::promise<F::WorkerResult> p;setup(f,p);
+    p.set_value({{},"failed_final_collision"});
+    f.collectSolveCompletion();
+    expect(!f.collision_horizon_.shortened(f.reference_generation_),
+      "harvest_does_not_advance_retry_before_matching_failure_is_consumed");
+    f.pollSolveWorker();f.pollSolveWorker();
+    expect(f.collision_horizon_.shortened(f.reference_generation_) &&
+      f.collision_horizon_.distance(4.,4.,.3)==2. &&
+      !f.collision_horizon_.shortened(f.reference_generation_+1) && f.publishes==0,
+      "one_uncommitted_collision_selects_one_shorter_attempt_in_same_generation_only");
   }
   {
     F f;std::promise<F::WorkerResult> p;setup(f,p);
@@ -630,6 +661,7 @@ int main(){
 WORKER_BINDING_HARNESS = r'''
 #include <plan_env/solve_budget.hpp>
 #include <plan_manage/worker_lifecycle.hpp>
+#include <plan_manage/owner_solve_completion.hpp>
 #include <nlohmann/json.hpp>
 #include <Eigen/Geometry>
 #include <future>
@@ -641,6 +673,7 @@ WORKER_BINDING_HARNESS = r'''
 #include <functional>
 #include <unordered_map>
 namespace scan_planner {
+__WIRE_IDENTITY__
 struct MeasuredBodyPose {Eigen::Vector3d position;Eigen::Quaterniond orientation;
   double source_stamp;std::string frame;};
 enum class CollisionModel {OrientedBox,Other};
@@ -762,6 +795,9 @@ struct WorkerProbe {
   std::unique_ptr<Owner> planner_manager_=std::make_unique<Owner>();
   std::unique_ptr<Worker> solve_worker_=std::make_unique<Worker>();
   std::future<WorkerResult> solve_future_;
+  bool prefer_forward_entry_recovery_=false;
+  std::optional<std::pair<ew::ExecutionVersion,std::int64_t>> collision_replan_incumbent_;
+  std::shared_ptr<const std::pair<ew::ExecutionVersion,std::int64_t>> solve_entry_recovery_incumbent_;
   int reference_metadata_=4;
   int executionVersion(int v){return v;}
   Eigen::Vector3d odom_pos_{0.,0.,.5};Eigen::Quaterniond odom_orient_=Eigen::Quaterniond::Identity();
@@ -773,6 +809,7 @@ struct WorkerProbe {
     const auto target=(start+Eigen::Vector3d(1.,0.,.2)).eval(),target_velocity=velocity;
     const bool poly=true,flag_randomPolyTraj=false;
     const auto solve_body_source_ns=last_odom_time_.nanoseconds();
+    __PRODUCTION_RECOVERY_CAPTURE__
     __PRODUCTION_LAUNCH__
   }
 };
@@ -801,6 +838,7 @@ struct SynchronousProbe {
   struct Pool {void cancelSolverRequest(){}} snapshot_pool_;
   SolveBudget::Time last_solve_submit_;
   std::optional<int> actual_body_seed_request_{1};
+  CandidateCollisionHorizon collision_horizon_;
   int reference_metadata_=4,reference_generation_=7;int executionVersion(int v){return v;}
   Eigen::Vector3d odom_pos_{0.,0.,.5},start_pt_=odom_pos_,start_vel_=Eigen::Vector3d::Zero(),
     start_acc_=start_vel_,local_target_pt_{1.,0.,.7},local_target_vel_=start_vel_;
@@ -808,6 +846,7 @@ struct SynchronousProbe {
   Time last_odom_time_,predecessor_check_stamp_;
   std::string self_inflation_frame_id_="odom",last_attempt_failure_phase_;
   bool have_new_target_=true,have_odom_=true,reference_path_guidance_=true,planning_only_=true;
+  bool force_visible_side_target_=false,prefer_forward_entry_recovery_=false;
   double odom_timeout_=.5;std::uint64_t predecessor_id_=0;bool predecessor_safe_=false;
   int attempts=0,publishes=0;
   void publishAttemptDebug(int){++attempts;}
@@ -875,6 +914,23 @@ int main(){
       "same_snapshot_reused_by_flat_reference_has_no_stair_providers");
   }
   {
+    WorkerProbe f;auto map=std::make_shared<GridMap>();auto budget=std::make_shared<SolveBudget>();
+    ew::ExecutionVersion owner;owner.session_id="session";owner.task_id="task";
+    owner.reference_generation=19;f.collision_replan_incumbent_=std::make_pair(owner,23L);
+    f.prefer_forward_entry_recovery_=true;
+    std::promise<void> gate;f.solve_worker_->proceed=gate.get_future().share();
+    f.submit(map,budget);
+    std::weak_ptr<const std::pair<ew::ExecutionVersion,std::int64_t>> captured=f.solve_entry_recovery_incumbent_;
+    expect(!captured.expired()&&captured.lock()->first.reference_generation==19&&
+      captured.lock()->second==23,"production_worker_captures_exact_recovery_owner");
+    f.prefer_forward_entry_recovery_=false;f.collision_replan_incumbent_.reset();
+    f.solve_entry_recovery_incumbent_.reset();
+    expect(!captured.expired(),"running_request_retains_immutable_strategy_after_owner_intent_changes");
+    gate.set_value();expect(bool(f.solve_future_.get().candidate),
+      "owner_intent_change_does_not_cancel_existing_bounded_recovery_solve");
+    expect(captured.expired(),"completed_request_releases_immutable_recovery_owner");
+  }
+  {
     WorkerProbe f;auto map=std::make_shared<GridMap>();f.solve_worker_->throw_prepare=true;
     bool threw=false;try{f.submit(map,std::make_shared<SolveBudget>());}catch(const std::runtime_error&){threw=true;}
     expect(threw&&!map->attitude&&!map->height&&!map->clearance&&!map->contact&&!f.solve_future_.valid(),
@@ -934,7 +990,9 @@ def main():
     methods=text[start:end]
     owner_text=args.owner_order_source.read_text() if args.owner_order_source else text
     callback_start=owner_text.index('  void SCANReplanFSM::execFSMCallback()')
-    callback_end=owner_text.index('  void SCANReplanFSM::execFSMOwnerCallback()',callback_start)
+    callback_end=owner_text.index('  void SCANReplanFSM::refreshNativeEntryRecoveryIntent()',callback_start) \
+        if '  void SCANReplanFSM::refreshNativeEntryRecoveryIntent()' in owner_text else \
+        owner_text.index('  void SCANReplanFSM::execFSMOwnerCallback()',callback_start)
     methods+='\n'+owner_text[callback_start:callback_end]
     poll=methods[methods.index('  bool SCANReplanFSM::pollSolveWorker()'):]
     ordering=(poll.index('if (completion.generation!=reference_generation_'),
@@ -965,6 +1023,7 @@ def main():
     capture_start=text.index('      const auto start=start_pt_, velocity=start_vel_, acceleration=start_acc_;')
     capture_end=text.index('      const bool poly=',capture_start)
     capture=text[capture_start:capture_end]
+    recovery_capture=capture[capture.index('      const auto solve_recovery_incumbent='):]
     binding_start=text.index('      const auto support=',text.index('      last_solve_submit_=',text.index(refresh_comment)))
     binding_end=text.index(prepare,binding_start)+len(prepare)
     binding=text[binding_start:binding_end]
@@ -976,7 +1035,8 @@ def main():
     synchronous=text[sync_start:sync_end]
     scope_text=(package/'include/plan_manage/stair_attitude_scope.hpp').read_text()
     scope=scope_text[scope_text.index('class StairAttitudeScope {'):scope_text.index('} // namespace scan_planner')]
-    rendered=(HARNESS.replace('__METHODS__',methods).replace('__FUSION_CALLBACK__',fusion_callback)
+    rendered=(HARNESS.replace('__WIRE_IDENTITY__',WIRE_IDENTITY)
+        .replace('__METHODS__',methods).replace('__FUSION_CALLBACK__',fusion_callback)
         .replace('__LATEST_BODY_REFRESH__',refresh).replace('__SIDE_SNAPSHOT_ACQUIRE__',side_acquisition)
         .replace('__PREPARE_WORKER__',prepare).replace('__CAPTURE_INPUTS__',capture))
     with tempfile.TemporaryDirectory(prefix='native-worker-completion-') as directory:
@@ -990,7 +1050,8 @@ def main():
         result=subprocess.run([str(binary)],capture_output=True,text=True)
         print(result.stdout,end='');print(result.stderr,end='')
         binding_cpp,binding_binary=Path(directory)/'worker_binding.cpp',Path(directory)/'worker_binding'
-        binding_cpp.write_text(WORKER_BINDING_HARNESS.replace('__PRODUCTION_SCOPE__',scope)
+        binding_cpp.write_text(WORKER_BINDING_HARNESS.replace('__WIRE_IDENTITY__',WIRE_IDENTITY)
+            .replace('__PRODUCTION_SCOPE__',scope).replace('__PRODUCTION_RECOVERY_CAPTURE__',recovery_capture)
             .replace('__PRODUCTION_BINDING__',binding).replace('__PRODUCTION_LAUNCH__',launch)
             .replace('__PRODUCTION_SYNCHRONOUS_TAIL__',synchronous))
         binding_command=command[:-3]+[str(binding_cpp),'-o',str(binding_binary)]

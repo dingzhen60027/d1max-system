@@ -3,7 +3,7 @@
   "entry_module": "d1max_pct_scan.single_floor_session",
   "entrypoint": "tools/navigation_entry.sh",
   "release_directory": "experiments/navigation_runtime",
-  "release_manifest_sha256": "d6d83a62846b2c7385f9fbacdcb68069e94a2768471505b7b1cac357f305946e",
+  "release_manifest_sha256": "7031182c239b3d33e4047a90d94adb382fd457c8e11569bdfb143b1e5ffcccbd",
   "motion_purpose": "execution",
   "preview_purpose": "planning_only",
   "transport": "rmw_zenoh_cpp",

@@ -109,8 +109,23 @@ def test_real_formal_coordinate_chain_and_cad_uncertainty_are_reported(formal_co
         assert manifest['planning_only'] is True
         assert capabilities['execution_geometry_eligible'] is False
         assert values['session']['physical_acceptance'] is False
-    assert values['planning_manifest']['source_path'] == values['session']['map_pcd']
+    assert Path(values['planning_manifest']['source_path']).resolve() == Path(values['session']['map_pcd'])
     assert manifest['source_sha256']==values['session']['input_hashes'][values['session']['map_pcd']]
+
+
+@pytest.mark.parametrize('purpose', ['planning_only', 'execution'])
+def test_relocated_map_alias_keeps_content_identity(formal_coordinates, tmp_path, purpose):
+    values = deepcopy(formal_coordinates[purpose])
+    alias = tmp_path / 'old-map.pcd'
+    alias.symlink_to(values['session']['map_pcd'])
+    values['planning_manifest']['source_path'] = str(alias)
+    inspect(values)
+    # Older session spelling must also find the canonical input hash key.
+    values['session']['map_pcd'] = str(alias)
+    inspect(values)
+    values['planning_manifest']['source_sha256'] = '0' * 64
+    with pytest.raises(ValueError, match='source_sha256'):
+        inspect(values)
 
 
 @pytest.mark.parametrize('purpose', ['planning_only', 'execution'])

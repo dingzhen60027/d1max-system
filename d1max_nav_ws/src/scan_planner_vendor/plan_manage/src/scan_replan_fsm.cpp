@@ -10,6 +10,7 @@
 #include <plan_manage/reference_target.hpp>
 #include <plan_manage/visible_reference_target.hpp>
 #include <plan_manage/stair_attitude_scope.hpp>
+#include <plan_manage/forward_motion_boundary.hpp>
 
 namespace
 {
@@ -543,7 +544,10 @@ namespace scan_planner
     {
       std::vector<Eigen::Vector3d> full_reference{odom_pos_};
       full_reference.insert(full_reference.end(), waypoints.begin(), waypoints.end());
-      discrete_progress_ = setReferenceFromBody(discrete_reference_, odom_pos_, waypoints);
+      const auto approach=fixed_stair_reference_continuity_?
+          reversingPortalApproach(reference_metadata_):std::nullopt;
+      approach_reversing_portal_=approach.has_value();
+      discrete_progress_=setReferenceFromBody(discrete_reference_,odom_pos_,approach?*approach:waypoints);
       end_vel_.setZero();
       have_target_ = true;
       have_new_target_ = true;
@@ -900,6 +904,8 @@ namespace scan_planner
     have_reference_generation_ = true;
     reference_generation_ = msg->generation;
     force_visible_side_target_=blocked_entry_replan_pending_=false;
+    prefer_forward_entry_recovery_=false;
+    collision_replan_incumbent_.reset();
     accepted_curve_id_ = -1;
     predecessor_id_ = 0;
     predecessor_safe_ = false;
@@ -1371,12 +1377,21 @@ namespace scan_planner
   void SCANReplanFSM::odometryCallback(const nav_msgs::msg::Odometry::ConstSharedPtr &msg)
   {
     const rclcpp::Time source_time(msg->header.stamp);
-    if ((strict_input_frames_ && msg->header.frame_id != self_inflation_frame_id_) ||
-        !measuredPoseSourceAccepted(source_time.nanoseconds(),node_->now().nanoseconds(),
-                                  odom_timeout_,have_odom_ ? last_odom_time_.nanoseconds():0))
+    const std::int64_t now_ns=node_->now().nanoseconds();
+    const std::int64_t previous_ns=have_odom_ ? last_odom_time_.nanoseconds():0;
+    const bool frame_mismatch=strict_input_frames_ && msg->header.frame_id != self_inflation_frame_id_;
+    if (frame_mismatch ||
+        !measuredPoseSourceAccepted(source_time.nanoseconds(),now_ns,odom_timeout_,previous_ns))
     {
+      // Same acceptance rule as before; only the log now names the failing
+      // condition so field logs can tell a duplicate from a delayed sample.
+      const std::int64_t stamp_ns=source_time.nanoseconds();
+      const double age_ms=(now_ns-stamp_ns)*1e-6;
+      const char* reason=frame_mismatch?"frame_mismatch":stamp_ns<=0?"missing_stamp":
+          stamp_ns<=previous_ns?"not_newer_than_accepted":age_ms<-100.?"future_stamp":"stale_stamp";
       RCLCPP_ERROR_THROTTLE(node_->get_logger(), *node_->get_clock(), 2000,
-                           "Reject body odometry: world-frame mismatch or missing/stale/future/old timestamp");
+          "Reject body odometry: %s frame=%s age_ms=%.1f behind_accepted_ms=%.1f",
+          reason,msg->header.frame_id.c_str(),age_ms,(previous_ns-stamp_ns)*1e-6);
       return;
     }
     const Eigen::Vector3d position(msg->pose.pose.position.x, msg->pose.pose.position.y,
@@ -1622,37 +1637,83 @@ namespace scan_planner
     execFSMOwnerCallback();
   }
 
+  void SCANReplanFSM::refreshNativeEntryRecoveryIntent()
+  {
+    if(!prefer_forward_entry_recovery_)return;
+    // Read the last completed production SCAN result, without another map
+    // query. Source/worker/candidate misses keep this curve-owned strategy;
+    // a clear/different phase, actual body occupancy or replacement ends it.
+    if(execution_validator_&&collision_replan_incumbent_&&
+       execution_validator_->committedEntryRecoveryCurrent(
+         collision_replan_incumbent_->first,collision_replan_incumbent_->second))return;
+    force_visible_side_target_=false;
+    prefer_forward_entry_recovery_=false;
+  }
+
   void SCANReplanFSM::execFSMOwnerCallback()
   {
     refreshPlanningBodyFromInbox();
     processDeferredRollingProposal();
+    refreshNativeEntryRecoveryIntent();
     if(execution_validator_) {
       const auto blocked=execution_validator_->consumeBlockedEntry();
-      const auto collision=execution_validator_->consumeCommittedCollisionAt(node_->now().nanoseconds());
+      CommittedCollisionContext collision_context;
+      const auto collision=execution_validator_->consumeCommittedCollisionAt(node_->now().nanoseconds(),&collision_context);
       const bool current_collision=collision&&have_target_&&
           sameExecutionTask(collision->version,executionVersion(reference_metadata_));
-      if((blocked&&have_target_&&blocked->version==executionVersion(reference_metadata_))||current_collision) {
-        // Strictly matched native command proof, not an arbitrary "blocked"
-        // status. Retire only the pending candidate, never the active curve or
-        // global task. The shared solve budget/rate limit still applies.
+      const bool native_entry_blocked=current_collision&&collision_context.requestsEntryRecovery();
+      const bool entry_blocked=native_entry_blocked||
+          (blocked&&have_target_&&blocked->version==executionVersion(reference_metadata_));
+      if(entry_blocked||current_collision) {
+        // A completed SCAN entry sweep distinguishes an obstructed connector
+        // from an obstacle farther ahead. The actual body itself must be clear
+        // before trying a different approach. No command-sweep layer is added.
+        // Retire only the pending candidate, never the active curve or global
+        // task. The shared solve budget/rate limit still applies.
         const auto identity=current_collision?
           std::make_pair(collision->version,collision->trajectory_id):
           std::make_pair(blocked->version,blocked->trajectory_id);
         const bool same_replacement=collision_replan_incumbent_&&
           *collision_replan_incumbent_==identity&&
           (blocked_entry_replan_pending_||solveWorkPending()||pending_snapshot_request_.pending());
+        const bool same_entry_worker=same_replacement&&solveWorkPending()&&
+          solve_entry_recovery_incumbent_&&*solve_entry_recovery_incumbent_==identity;
+        const bool retiring_worker=same_replacement&&solve_future_.valid()&&active_solve_budget_&&
+          active_solve_budget_->stop()==SolveBudget::Stop::Cancelled;
         // A genuine occupied -> clear -> occupied edge can arrive while the
         // same replacement is already solving. Keep the latest negative
         // execution verdict, but do not repeatedly abort that one worker.
         // Its final native adoption/proof still uses the latest environment.
-        if(!same_replacement) {
-          cancelSolveWorker();execution_validator_->cancelPending();
-          force_visible_side_target_=blocked_entry_replan_pending_=true;
+        if(!same_replacement||(native_entry_blocked&&!same_entry_worker&&!retiring_worker)) {
+          // Before submission, retarget the existing snapshot request without
+          // renewing its deadline. Once submitted, only normal -> entry needs
+          // a replacement; repeated clear -> entry edges coalesce with an
+          // entry worker's immutable captured strategy below.
+          const bool retarget_snapshot=native_entry_blocked&&same_replacement&&
+            !solveWorkPending()&&pending_snapshot_request_.pending();
+          if(!retarget_snapshot)cancelSolveWorker();
+          execution_validator_->cancelPending();
+          // A collision anywhere along the committed curve is NOT a blocked
+          // starting pose. Preserve the forward reference horizon so native
+          // A*/optimization can turn early around a distant obstacle. Only an
+          // native entry witness requests the bounded alternate approach.
+          // A genuine forward -> entry stage change may replace one running
+          // solve; the validator edge consumes it once, not on every frame.
+          force_visible_side_target_=entry_blocked;
+          prefer_forward_entry_recovery_=native_entry_blocked;
+          blocked_entry_replan_pending_=true;
           blocked_entry_position_=odom_pos_;
         }
+        if(native_entry_blocked&&(same_entry_worker||retiring_worker)) {
+          force_visible_side_target_=true;
+          prefer_forward_entry_recovery_=true;
+        }
         collision_replan_incumbent_=identity;
-        if(current_collision)RCLCPP_WARN(node_->get_logger(),
-          "Confirmed committed curve occupied; requesting bounded local side corridor curve=%ld map_revision=%lu proof_sequence=%lu coalesced=%d; task and global route unchanged",
+        if(native_entry_blocked)RCLCPP_WARN(node_->get_logger(),
+          "Committed SCAN entry blocked with clear actual body; requesting bounded forward-bend recovery curve=%ld proof_sequence=%lu; task and global route unchanged",
+          collision->trajectory_id,collision->sequence);
+        else if(current_collision)RCLCPP_WARN(node_->get_logger(),
+          "Confirmed committed curve occupied; replanning forward reference corridor curve=%ld map_revision=%lu proof_sequence=%lu coalesced=%d; task and global route unchanged",
           collision->trajectory_id,collision->map_snapshot_revision,collision->sequence,same_replacement);
         else RCLCPP_WARN(node_->get_logger(),"Confirmed command entry blocked; requesting bounded local side corridor for curve %ld",blocked->trajectory_id);
       }
@@ -1663,8 +1724,12 @@ namespace scan_planner
       // or failed-attempt cooldown is not another collision response delay.
       // The cancelled worker still has to retire before a replacement starts.
       blocked_entry_replan_pending_=false;
-      last_attempt_failure_phase_="blocked_executable_entry";
-      changeFSMExecState(GEN_NEW_TRAJ,"COMMAND_ENTRY_BLOCKED");
+      // Use the existing collision failure category so retries/presentation
+      // keep their established behavior; only the recovery strategy differs.
+      last_attempt_failure_phase_=force_visible_side_target_?
+          "blocked_executable_entry":"failed_current_validation";
+      changeFSMExecState(GEN_NEW_TRAJ,force_visible_side_target_?
+          "COMMAND_ENTRY_BLOCKED":"TRAJECTORY_COLLISION");
     }
     if (pollSolveWorker()) return;
     if(pending_snapshot_request_.pending()&&!snapshotAcquisitionCurrent()) {
@@ -2058,6 +2123,9 @@ namespace scan_planner
     // consumed by pollSolveWorker; callbacks keep validating the incumbent.
     if (nativePlanningAttemptDeferred(solveWorkPending(),pending_snapshot_request_.pending(),
         last_attempt_failure_phase_)) return;
+    // Failed computation does not change the completed collision fact. Keep
+    // its bounded recovery strategy through the ordinary same-curve retry.
+    refreshNativeEntryRecoveryIntent();
     failed_replan_monotonic_=std::chrono::duration<double>(
         std::chrono::steady_clock::now().time_since_epoch()).count();
     failed_environment_revision_=planner_manager_->grid_map_->occupancyRevision();
@@ -2131,6 +2199,10 @@ namespace scan_planner
     // configured solve cooldown plus the one 400 ms shared solve budget.
     const bool evidence_dependent=nativeNumericalReplanFailure(reason)||
         reason=="waiting_sensor_map"||reason=="waiting_recheck"||
+        // An endpoint can clear while a worker is solving on the previous
+        // snapshot. Its result is harvested against the newer owner revision.
+        reason=="failed_reference_start_occupied"||reason=="failed_reference_target_occupied"||
+        reason=="failed_reference_search_collision"||
         reason=="waiting_observed_space"||reason=="failed_final_collision"||reason=="failed_splice_prefix_collision"||
         reason=="candidate_latest_geometry_rejected"||
         reason=="failed_current_validation"||reason=="blocked_executable_entry"||
@@ -2297,7 +2369,9 @@ namespace scan_planner
       // then require a robot which left that curve to return to its seam.
       if(const auto boundary=execution_validator_->committedBoundary(
           odom_pos_,odom_vel_,last_odom_time_.nanoseconds(),node_->now().seconds())) {
-        start_vel_=boundary->velocity;start_acc_=boundary->acceleration;
+        start_vel_=boundary->velocity;
+        start_acc_=continuationAcceleration(boundary->velocity,boundary->acceleration,
+          planner_manager_->pp_.max_acc_);
       }
       return;
     }
@@ -2695,12 +2769,18 @@ namespace scan_planner
       const auto start=start_pt_, velocity=start_vel_, acceleration=start_acc_;
       const auto target=local_target_pt_, target_velocity=local_target_vel_;
       const auto solve_body_source_ns=last_odom_time_.nanoseconds();
+      const auto solve_recovery_incumbent=prefer_forward_entry_recovery_&&collision_replan_incumbent_?
+        std::make_shared<const std::pair<ew::ExecutionVersion,std::int64_t>>(*collision_replan_incumbent_):nullptr;
+      solve_entry_recovery_incumbent_=solve_recovery_incumbent;
       const bool poly=have_new_target_ || flag_use_poly_init;
       have_new_target_=false;
       try {
         solve_future_=std::async(std::launch::async,
-          [this,request_budget,submitted,start,velocity,acceleration,target,target_velocity,poly,flag_randomPolyTraj,solve_body_source_ns,
+          [this,request_budget,submitted,start,velocity,acceleration,target,target_velocity,poly,flag_randomPolyTraj,solve_body_source_ns,solve_recovery_incumbent,
            worker_attitude=std::move(worker_attitude)]() mutable {
+        // Keep this strategy identity with exactly these captured inputs; the
+        // owner may observe a different collision phase during this solve.
+        (void)solve_recovery_incumbent;
         SolveScopeExit release_snapshot([this,&worker_attitude]() noexcept {
           worker_attitude.reset();
           solve_worker_->releaseSolveSnapshot();
@@ -2754,6 +2834,7 @@ namespace scan_planner
         planner_manager_->reboundReplan(start_pt_, start_vel_, start_acc_, local_target_pt_, local_target_vel_, (have_new_target_ || flag_use_poly_init), flag_randomPolyTraj,request_budget);
     have_new_target_ = false;
     last_attempt_failure_phase_=planner_manager_->lastFailurePhase();
+    collision_horizon_.recordResult(reference_generation_, plan_success ? "" : last_attempt_failure_phase_);
     // A long solve must not turn expired input into a fresh accepted output.
     if (reference_path_guidance_ && plan_success) {
       if (!have_odom_ || (node_->now()-last_odom_time_).seconds()>odom_timeout_ ||
@@ -2807,6 +2888,8 @@ namespace scan_planner
   void SCANReplanFSM::cancelSolveWorker()
   {
     cancelSnapshotAcquisition();
+    force_visible_side_target_=false;
+    prefer_forward_entry_recovery_=false;
     if (active_solve_budget_) active_solve_budget_->cancel();
     if(completed_solve_&&completed_solve_->budget)completed_solve_->budget->cancel();
     completed_solve_.reset();retired_solve_failure_.reset();
@@ -2906,6 +2989,7 @@ namespace scan_planner
     if(solve_future_.valid())return true;
     if(retired_solve_failure_) {
       last_attempt_failure_phase_=std::move(retired_solve_failure_->reason);
+      collision_horizon_.recordResult(retired_solve_failure_->generation, last_attempt_failure_phase_);
       retired_solve_failure_.reset();
       ++replan_fail_count_;publishAttemptDebug(solve_attempt_header_);
       waitForChangedEnvironment();return true;
@@ -2922,6 +3006,7 @@ namespace scan_planner
       return false;
     }
     planner_manager_->importAttemptDiagnostics(*solve_worker_);
+    collision_horizon_.recordResult(completion.generation, result.candidate ? "" : result.failure);
     last_attempt_failure_phase_=result.failure;
     // The solver released its own map. Adoption queries the owner's newer
     // private reader, so it must bind the same source terrain explicitly;
@@ -3091,6 +3176,7 @@ namespace scan_planner
       options.forward_margin=reference_target_forward_margin_;
       options.backward_margin=reference_target_backward_margin_;
       options.min_advance=reference_target_min_advance_;
+      options.reversing_portal=approach_reversing_portal_;
       options.exit_margin=reference_target_exit_margin_;
       options.sample_step=planner_manager_->grid_map_->getResolution()*.5;
       // Stair/platform A* joins the exact endpoint along a checked incident
@@ -3124,15 +3210,31 @@ namespace scan_planner
               version,node_->now().nanoseconds()),NoMotionPreviewConnectionPolicy::max_connector_m};
         }
       }
+      // Only the startup planner lacking an incumbent varies its endpoint.
+      // Never shorten the committed reference or treat a local endpoint as the task goal.
+      double target_horizon = planning_horizon_;
+      if (collision_horizon_.shortened(reference_metadata_.generation) && !force_visible_side_target_ &&
+          execution_validator_ && execution_validator_->committedTrajectory() <= 0) {
+        target_horizon = collision_horizon_.distance(planning_horizon_,
+            discrete_reference_.length() - discrete_progress_, options.min_advance);
+        options.forward_margin = 0.;
+      }
       auto selection=selectReferenceTarget(discrete_reference_, start_pt_,
-          discrete_progress_, planning_horizon_, options,
+          discrete_progress_, target_horizon, options,
           [this,&budget,heading_policy,target_body_yaw](const Eigen::Vector3d &point, double yaw) {
             if (!solveAllowed(budget)) return -1;
             const auto map=planner_manager_->grid_map_;
             return map->getPlanningInflateOccupancy(point,
                 heading_policy==BodyHeadingPolicy::HoldHeading?target_body_yaw:yaw);
           });
+      if (target_horizon < planning_horizon_ && solveAllowed(budget)) {
+        if (selection.valid && selection.arc < discrete_reference_.length() - 1e-4)
+          selection.reason = "reference_target_collision_retry";
+        else if (!selection.valid && selection.reason == "failed_reference_target_occupied")
+          collision_horizon_.advance(reference_metadata_.generation);
+      }
       std::vector<Eigen::Vector3d> visible_side_reference;
+      bool forward_bend_reference=false;
       const bool reference_exhausted=selection.reason=="waiting_reference_extension"||
           selection.reason=="waiting_goal_reached";
       if(force_visible_side_target_&&!reference_exhausted) {
@@ -3157,24 +3259,27 @@ namespace scan_planner
               []{return SolveBudget::Clock::now();},budget);
           StairAttitudeScope side_attitude(*snapshot,support,measured);
           auto visible=selectPlanningSideTarget(discrete_reference_,start_pt_,measured_yaw,discrete_progress_,
-              planning_horizon_,*support,*snapshot,self_inflation_frame_id_,side_budget,1024,heading_policy);
-          // A matched occupied command proof requests ONE bounded alternative,
-          // not a permanent ban on the unchanged route. Consume only after the
-          // real side search ran: resource acquisition above can still retry.
-          // If a transient obstacle disappears while we are stationary, the
-          // next changed-environment solve must again consider the normal
-          // reference/A* entry. Independent command evidence still rejects a
-          // persistent occupied or unknown sweep; this grants no motion lease.
-          force_visible_side_target_=false;
+              planning_horizon_,*support,*snapshot,self_inflation_frame_id_,side_budget,1024,heading_policy,
+              prefer_forward_entry_recovery_);
+          // Native entry recovery belongs to its incumbent, not its first
+          // target selection. callReboundReplan may refresh the acquired body
+          // and rebuild this guidance once before submission. Keep the same
+          // strategy through that refresh and bounded failed solves. A new
+          // completed native geometry result/replacement/cancel retires it.
+          // Legacy side callers keep their previous one-query
+          // behavior. Neither path creates collision or motion authority.
+          if(!prefer_forward_entry_recovery_)force_visible_side_target_=false;
           if(visible.target.valid) {
+            forward_bend_reference=visible.forward_bend;
             if(reserved_snapshot)*reserved_snapshot=std::move(snapshot);
             visible_side_reference=std::move(visible.support_path);
             visible.target.queries+=selection.queries;visible.target.free_queries+=selection.free_queries;
             visible.target.unknown_queries+=selection.unknown_queries;visible.target.occupied_queries+=selection.occupied_queries;
             visible.target.outside_queries+=selection.outside_queries;
             selection=std::move(visible.target);
-            RCLCPP_INFO(node_->get_logger(),"Visible side reference selected: candidates=%zu target=[%.3f,%.3f,%.3f] queries=%zu; original global route unchanged",
-              visible.candidates,selection.point.x(),selection.point.y(),selection.point.z(),selection.queries);
+            RCLCPP_INFO(node_->get_logger(),"Visible side reference selected: candidates=%zu target=[%.3f,%.3f,%.3f] queries=%zu connection=%s; original global route unchanged",
+              visible.candidates,selection.point.x(),selection.point.y(),selection.point.z(),selection.queries,
+              visible.forward_bend?"forward_bend":"rotate_straight");
           } else {
             selection.reason=visible.target.reason;
           }
@@ -3198,7 +3303,25 @@ namespace scan_planner
         planner_manager_->setLocalReference({});
         return false;
       }
-      if (selection.reason!="reference_target_visible_side"&&target_arc < discrete_reference_.length() - 1e-4)
+      // A rolling window's end is not a stop unless it is the task goal: the
+      // window is renewed ahead, and the follower already brakes to the end
+      // of any accepted curve until a successor is admitted. The planning
+      // horizon equals the window length, so every solve used to plan a stop
+      // at the window end; meeting that stop within the hard acceleration
+      // limit stretched the WHOLE uniform curve, slowing the only part the
+      // body ever executes before the next solve replaces it.
+      bool window_end_is_goal=true;
+      if(local_follower_&&execution_validator_) {
+        const auto goal=execution_validator_->committedTaskGoal(executionVersion(reference_metadata_));
+        window_end_is_goal=!goal||
+          (discrete_reference_.sample(discrete_reference_.length())-*goal).norm()<=1e-4;
+      }
+      const bool at_reversing_portal=approach_reversing_portal_&&
+          selection.reason!="reference_target_visible_side"&&
+          std::abs(target_arc-discrete_reference_.length())<=1e-6&&
+          (selection.point-discrete_reference_.points.back()).norm()<=1e-6;
+      if (!at_reversing_portal&&selection.reason!="reference_target_visible_side"&&
+          (target_arc < discrete_reference_.length() - 1e-4 || !window_end_is_goal))
       {
         Eigen::Vector3d tangent = discrete_reference_.sample(std::min(target_arc + .05, discrete_reference_.length())) -
                                         discrete_reference_.sample(std::max(0.0, target_arc - .05));
@@ -3206,10 +3329,11 @@ namespace scan_planner
           const auto surface_tangent=source_support->tangentOnSurface(local_target_pt_,tangent);
           if(surface_tangent)tangent=*surface_tangent;
         }
-        if (tangent.norm() > 1e-6) local_target_vel_ = tangent.normalized() * planner_manager_->pp_.max_vel_;
+        if (tangent.norm() > 1e-6) local_target_vel_ = tangent.normalized() * planner_manager_->pp_.cruise_vel_;
       }
       planner_manager_->setLocalReference(local_debug_selected_reference_,
-        selection.reason=="reference_target_final_endpoint_reseed",has_start_projection_connector,source_support);
+        selection.reason=="reference_target_final_endpoint_reseed",has_start_projection_connector,source_support,
+        forward_bend_reference,at_reversing_portal);
       return true;
     }
     double t;

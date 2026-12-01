@@ -38,7 +38,7 @@ An optimizer still requires independent collision validation.
 
 ## Isolated regression
 
-From `/home/dndx/d1max_nav_ws`:
+From `/home/dndx/d1max/nav_ws`:
 
 ```bash
 python3 -m pytest -q src/d1max_pct_planner/test/test_native_bilinear_cost.py

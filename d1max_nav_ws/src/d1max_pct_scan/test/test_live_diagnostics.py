@@ -435,6 +435,19 @@ def test_formal_reference_failure_is_visible_only_without_a_valid_committed_curv
     assert diagnostics(loc, glob, local, **args)['stages']['local']['label'] != '参考段跟进受阻'
 
 
+def test_committed_scan_collision_is_visible_while_replacement_is_pending():
+    loc, glob, local, args = formal_display_fixture()
+    local.update(spline_visual_valid=False, local_debug_phase='occupied',
+                 pending_reference_generation=31, prepared_reference_count=1,
+                 native_reference_received=True, native_pending_debug_generation=31,
+                 native_pending_phase='waiting_side_target')
+    result = diagnostics(loc, glob, local, **args)
+    assert result['stages']['local']['label'] == '当前轨迹碰撞受阻'
+    assert result['plan_id'] is None
+    local['owner_route_id'] = 'retired-route'
+    assert diagnostics(loc, glob, local, **args)['stages']['local']['label'] != '当前轨迹碰撞受阻'
+
+
 @pytest.mark.parametrize('identity_ready', [(None, False), (('session', 1, 'seed'), False)])
 def test_formal_persistent_display_does_not_manufacture_localization(identity_ready):
     from d1max_pct_scan.typed_view_state import TypedDisplayContext

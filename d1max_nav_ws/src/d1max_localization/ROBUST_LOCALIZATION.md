@@ -123,7 +123,7 @@ Foxglove 可能保留失锁前的最后画面，以 Web/状态消息的 localize
 D1MAX_QA_BACKEND=lio_pcd D1MAX_QA_MOTION=1 python3 test/smoke_localization.py
 D1MAX_QA_BACKEND=legacy_ekf python3 test/smoke_localization.py
 python3 test/replay_lio.py /home/dndx/d1max_rosbag903/slam_raw_20260903_232807 20
-ctest --test-dir /home/dndx/d1max_nav_ws/build/d1max_localization --output-on-failure
+ctest --test-dir /home/dndx/d1max/nav_ws/build/d1max_localization --output-on-failure
 ```
 
 运动回归生成逐点不同位姿的扫描和相应 IMU 加速度/角速度，注入静止 MC 速度偏差，

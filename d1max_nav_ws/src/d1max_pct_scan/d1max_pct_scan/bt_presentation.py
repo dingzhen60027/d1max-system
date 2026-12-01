@@ -1,6 +1,46 @@
 """Bounded, passive rendering of the real tree, never a navigation authority."""
 
 
+def intentional_task_cancellation(reason):
+    """Mirror BT runtime_policy's exact outcome reasons, not its halt mechanism."""
+    return reason in {
+        'sdk_manual_takeover', 'user_cancelled', 'action_cancelled',
+        'superseded_by_new_task', 'sdk_software_emergency_stop',
+        'navigator_shutdown', 'owned_supervisor_shutdown', 'lifecycle_transition_requested',
+        'lifecycle_deactivated', 'lifecycle_shutdown'} or (
+        reason.startswith('validated_initial_pose_requested:') and
+        len(reason) > len('validated_initial_pose_requested:'))
+
+
+def navigation_result_presentation(action_status, result):
+    """Interpret Navigate v2 without confusing ROS ABORTED and operator cancel.
+
+    A server-originated takeover cannot legally call GoalHandle.canceled()
+    unless the client first sent CancelGoal. The wire reason therefore carries
+    its task outcome; only these exact intentional reasons qualify. A retirement
+    or physical-stop error replaces that reason and remains a real failure.
+    This is presentation only: it does not cancel, retry or authorize a task.
+    """
+    reason = getattr(result, 'reason', '')
+    reason = reason[:240] if isinstance(reason, str) else ''
+    # action_msgs/GoalStatus terminal values (kept ROS-independent for tests).
+    transport = {4: 'succeeded', 5: 'canceled', 6: 'aborted'}.get(action_status, 'unknown')
+    if getattr(result, 'schema_version', None) != 2 or transport == 'unknown':
+        return dict(outcome='unknown', action_status=transport,
+                    reason=reason, label='任务结果不可用')
+    success = getattr(result, 'success', None)
+    intentional_cancel = intentional_task_cancellation(reason)
+    if transport == 'succeeded' and success is True:
+        outcome, label = 'succeeded', '任务完成'
+    elif success is False and (transport == 'canceled' or
+                              (transport == 'aborted' and intentional_cancel)):
+        outcome = 'canceled'
+        label = '已手动接管' if reason == 'sdk_manual_takeover' else '已取消'
+    else:
+        outcome, label = 'failed', '任务失败'
+    return dict(outcome=outcome, action_status=transport, reason=reason, label=label)
+
+
 def awaiting_goal_owner(status, *, pending=False, active=False, task_id=None):
     """A new heartbeat from the old task is not an ACK/result for a new goal.
 
@@ -38,6 +78,10 @@ def tree_presentation(status):
     active = text(status.get('active_node'))
     reason = text(status.get('reason'), 240)
     worker_reason = text(status.get('worker_reason'), 240)
+    # A canceled task may leave an IDLE tree. Show the operator outcome, not
+    # FAILURE inferred from the ROS Action transport or stale worker feedback.
+    if phase in ('canceled', 'cancelled') and 'sdk_manual_takeover' in (reason, worker_reason):
+        label = '已手动接管'
     # This SDK code covers the entire observed working state, not mode alone:
     # mode=STAIR, MOTION_STATUS_STAIR, low gear and head-forward must match.
     # MOTION_STATUS_STAND_UP means the transition, not the required ready state.
@@ -65,4 +109,6 @@ def tree_presentation(status):
                         current=text(n.get('current'), 16))
                    for n in transitions[-8:] if isinstance(n, dict)] if isinstance(transitions, list) else []
     return dict(label=label, root_status=root, active_node=active, task_id=task,
+        result_outcome=text(status.get('result_outcome'), 16),
+        result_action_status=text(status.get('result_action_status'), 16),
         detail=' · '.join(x for x in (active, reason) if x), nodes=nodes, transitions=transitions)

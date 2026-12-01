@@ -231,6 +231,14 @@ def diagnostics(localization, global_state, local, *, session_id, now, feedback=
         quality = 'tracking' if preview_ready else 'output_waiting'
         degraded, degradation_detail = False, ''
         loc = stage('已定位' if preview_ready else '等待定位', 'ready' if preview_ready else 'muted')
+        held = getattr(navigation_context, 'held', None)
+        if not preview_ready and held:
+            # Same identity, real odometry, last real map alignment: say what
+            # the robot is actually using instead of "waiting for localization".
+            loc = stage('地图对齐保持 · 里程计', 'warning',
+                        '地图校正暂停 %.0f s（%s）；机身=里程计+最后一次地图对齐，仅供显示'
+                        % (held.get('age_sec', 0.), held.get('reason') or '原因未上报'))
+            degraded, degradation_detail = True, 'map_alignment_held'
         admission = dict(ready=False, label='由任务执行许可管理', tone='muted', detail='', blockers=[])
         feedback = None
     epoch = localization.get('local_epoch')
@@ -410,6 +418,10 @@ def diagnostics(localization, global_state, local, *, session_id, now, feedback=
         # failure separately. Render it only when no valid current curve won
         # above; never turn a next-window failure into a motion invalidation.
         plan = stage('参考段跟进受阻', 'warning', local['reason'])
+    elif active and same_context(local) and local_phase == 'occupied':
+        # The owner relays SCAN's verdict for the committed curve, even while
+        # SCAN is looking for a replacement on the next reference window.
+        plan = stage('当前轨迹碰撞受阻', 'warning', local_phase)
     elif (active or reference_received) and local_phase in {
             'failed', 'failed_reference_search', 'failed_rebound_search',
             'failed_optimization', 'failed_final_collision', 'failed_current_validation', 'failed_dynamics',

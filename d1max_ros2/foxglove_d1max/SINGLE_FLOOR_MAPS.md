@@ -7,17 +7,17 @@
 
 ## 优先核对的单层候选
 
-`/home/dndx/d1max_nav_ws/maps/runs/20260825_235024/sc_pgo/optimized_map.pcd`
+`/home/dndx/d1max/nav_ws/maps/runs/20260825_235024/sc_pgo/optimized_map.pcd`
 
 - Faster-LIO + SC-PGO 导出，497,844 点，7.60 MiB；XY 包围盒约 65.49 × 44.95 m。
 - 98% 点云的 Z 范围为 -0.77～2.75 m，主要结构集中在一层高度。
 - 对应 332 个优化轨迹位姿的 Z 范围约 -0.008～0.445 m，没有与跨楼层相当的轨迹高度变化。
-- 项目交接文档 `/home/dndx/d1max_nav_ws/D1_MAX_PROJECT_HANDOVER.md` 第 492–520 行将该 PCD 与第一层路径 `floor1_perimeter_loop_z050.csv` 配套使用。
+- 项目交接文档 `/home/dndx/d1max/nav_ws/D1_MAX_PROJECT_HANDOVER.md` 第 492–520 行将该 PCD 与第一层路径 `floor1_perimeter_loop_z050.csv` 配套使用。
 - 这支持将它作为单楼层调试候选，不证明覆盖了整层或已满足导航要求。全点 Z 范围仍为 -3.25～7.28 m，包含少量高低散点，并非严格分层裁剪结果。
 - 回环日志共 10 条，均为 `reject_separation`；不能根据 optimized 文件名或旧交接文档的“闭环地图”称呼判断闭环成功。
 
 同次前端原始 PCD：
-`/home/dndx/d1max_nav_ws/maps/runs/20260825_235024/d1max_map_20260826_000522.pcd`
+`/home/dndx/d1max/nav_ws/maps/runs/20260825_235024/d1max_map_20260826_000522.pcd`
 共 754,779 点，11.52 MiB，适合作为重新处理的原始输入，但也需清理散点。
 
 ## 其他发现

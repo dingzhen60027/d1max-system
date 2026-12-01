@@ -55,6 +55,42 @@ inline bool continuousStairReferenceWindow(const Reference& r) {
     [](const auto& run){return run.mode=="stair";});
 }
 
+// A rolling window may contain both legs of a switchback before the robot
+// reaches its shared portal. Keep the outgoing floor/stair support available,
+// but aim at the literal turning point first. The input path is in odom.
+template<typename Reference>
+inline std::optional<std::vector<Eigen::Vector3d>> reversingPortalApproach(const Reference& r) {
+  if(r.schema_version!=2||r.point_reference!="body_center")return {};
+  const auto runs=referenceTerrainRuns(r);
+  if(!runs||runs->size()<2||runs->front().id!=r.segment_id||
+     (runs->front().mode!="stair"&&runs->at(1).mode!="stair"))return {};
+  const auto successor=std::find(r.point_segment_ids.begin(),r.point_segment_ids.end(),runs->at(1).id);
+  const auto portal=static_cast<std::size_t>(successor-r.point_segment_ids.begin());
+  if(!portal||portal+1>=r.path.poses.size())return {};
+  const auto point=[&](std::size_t i) -> Eigen::Vector3d {
+    const auto& p=r.path.poses[i].pose.position;
+    return Eigen::Vector3d(p.x,p.y,p.z);
+  };
+  // Compare both incident legs over a neighbourhood, not two adjacent noisy
+  // samples. Short approaches use their full remaining length. Never sample
+  // a different floor/flight when deriving the outgoing direction.
+  const Eigen::Vector3d centre=point(portal);
+  const double span=.30;
+  std::size_t before=portal,after=portal;
+  while(before>0&&(centre-point(before)).template head<2>().norm()<span)--before;
+  while(after+1<r.path.poses.size()&&r.point_segment_ids[after+1]==runs->at(1).id&&
+        (point(after)-centre).template head<2>().norm()<span)++after;
+  const Eigen::Vector2d in=(centre-point(before)).template head<2>(),out=(point(after)-centre).template head<2>();
+  const double backward=-in.dot(out),sideways=std::abs(in.x()*out.y()-in.y()*out.x());
+  // A reversal travels back along the incoming corridor more than across it.
+  // Ordinary corners (including square landings) keep continuous lookahead.
+  if(backward<=sideways+1e-9)return {};
+  std::vector<Eigen::Vector3d> approach;
+  approach.reserve(portal+1);
+  for(std::size_t i=0;i<=portal;++i)approach.push_back(point(i));
+  return approach;
+}
+
 // A geometry scheduling distinction, not a collision/permission shortcut.
 // The reference owner may slide an unchanged route under one anchor while an
 // immutable, already prepared tail is still approaching its measured seam.

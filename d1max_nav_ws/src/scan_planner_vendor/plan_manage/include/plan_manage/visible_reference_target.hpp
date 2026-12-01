@@ -13,6 +13,7 @@ struct VisibleReferenceTarget {
   ReferenceTargetResult target;
   std::vector<Eigen::Vector3d> support_path;
   std::size_t candidates{0};
+  bool forward_bend{false};
 };
 
 namespace side_target_detail {
@@ -41,6 +42,106 @@ inline bool supportHeightAllowed(const PlanningSupport& support,double dz,double
   return support.isStair();
 }
 
+// Additional *guidance*, not a new motion gate. A rectangular body can clear
+// its rear corner by translating while turning even when an in-place rotation
+// is impossible. Quintic Bezier endpoints have the acquired/route tangents and
+// zero curvature. Native optimization and whole-curve collision still decide
+// whether the resulting B-spline is usable. No holonomic side-slip is assumed.
+template<class Query> inline bool forwardSideBend(
+    VisibleReferenceTarget& out,const DiscreteReference& route,const Eigen::Vector3d& body,
+    double measured_yaw,double progress,double horizon,const MotionSupport& support,
+    GridMap& map,const SolveBudget::Ptr& budget,std::size_t query_limit,Query&& collision_free) {
+  const Eigen::Vector2d entry(std::cos(measured_yaw),std::sin(measured_yaw));
+  const auto origin=route.sample(progress);
+  Eigen::Vector2d forward=(route.sample(std::min(route.length(),progress+.2))-origin).head<2>();
+  if(forward.norm()<1e-6)return false;
+  forward.normalize();const Eigen::Vector2d left(-forward.y(),forward.x());
+  const double current_side=(body-origin).head<2>().dot(left);
+  const std::array<double,2> sides=current_side<-.1?std::array<double,2>{-1.,1.}:std::array<double,2>{1.,-1.};
+  const auto start_ground=support.nearest(body.x(),body.y());
+  if(!start_ground)return false;
+  double previous_arc=-1.;
+  for(double advance:{1.6,1.2,.9}) {
+    const double arc=std::min(route.length(),progress+std::min(advance,horizon));
+    if(std::abs(arc-previous_arc)<1e-6)continue;
+    previous_arc=arc;
+    const auto on_route=route.sample(arc);
+    Eigen::Vector2d exit=(on_route-route.sample(std::max(progress,arc-.2))).head<2>();
+    if(exit.norm()<1e-6)continue;
+    exit.normalize();
+    for(double side:sides)for(double offset:{.45,.65,.85,1.05,1.25}) {
+      if(!solveAllowed(budget)||out.target.queries>=query_limit)return false;
+      if(std::abs(current_side)>.2&&side*current_side<0.)continue;
+      ++out.candidates;
+      const Eigen::Vector2d target=on_route.head<2>()+side*offset*left;
+      const Eigen::Vector2d delta=target-body.head<2>();
+      // This family is forward-only. Rear goals retain the existing turning
+      // strategy; do not construct a cusp and call it a forward connection.
+      if(delta.norm()>std::min(2.,horizon)||delta.dot(entry)<=.25||delta.dot(exit)<=.25)continue;
+      const auto end_ground=support.nearest(target.x(),target.y());
+      if(!end_ground)continue;
+      const Eigen::Vector3d goal(target.x(),target.y(),end_ground->z+support.source.body_reference_height_m);
+      if(!collision_free(goal,std::atan2(exit.y(),exit.x())))continue;
+      // A short forward lead also survives the native cubic fit at rest,
+      // whose fixed zero velocity/acceleration otherwise tends to round the
+      // first tangent toward the side goal. It is checked geometry, not an
+      // unchecked motion command. The body-sized lead is part of this fallback
+      // only; successful normal routes and rotate/straight candidates do not
+      // change. No reverse or sideways segment is introduced.
+      const double lead=std::min(bodyExtent(map.bodyEnvelope())*.6,delta.dot(entry)*.3);
+      const Eigen::Vector2d bend_start=body.head<2>()+lead*entry;
+      const double handle=(target-bend_start).norm()/5.;
+      std::array<Eigen::Vector2d,6> controls{{bend_start,bend_start+handle*entry,
+        bend_start+2.*handle*entry,target-2.*handle*exit,target-handle*exit,target}};
+      // Convex-hull derivative bound guarantees each parametric step moves
+      // <= half a voxel, including near the curve's middle, not just its chord.
+      double derivative_bound=0.;
+      for(std::size_t j=1;j<controls.size();++j)
+        derivative_bound=std::max(derivative_bound,5.*(controls[j]-controls[j-1]).norm());
+      const int steps=std::max(2,int(std::ceil(derivative_bound/std::min(.025,map.getResolution()*.5))));
+      if(steps>512)continue;
+      std::vector<Eigen::Vector3d> path{body};
+      Eigen::Vector3d previous=body;double previous_yaw=measured_yaw,previous_z=start_ground->z;
+      bool valid=collision_free(body,measured_yaw);
+      const int lead_steps=std::max(1,int(std::ceil(lead/std::min(.025,map.getResolution()*.5))));
+      for(int i=1;i<=lead_steps+steps&&valid;++i) {
+        const double u=std::max(0.,double(i-lead_steps)/steps);
+        auto points=controls;
+        for(int degree=5;degree>1;--degree)
+          for(int j=0;j<degree;++j)points[j]=(1.-u)*points[j]+u*points[j+1];
+        const Eigen::Vector2d tangent=i<=lead_steps?entry:Eigen::Vector2d(5.*(points[1]-points[0]));
+        const Eigen::Vector2d xy=i<=lead_steps?Eigen::Vector2d(body.head<2>()+entry*(lead*i/lead_steps)):
+          Eigen::Vector2d((1.-u)*points[0]+u*points[1]);
+        if(tangent.norm()<1e-6){valid=false;break;}
+        const auto ground=support.nearest(xy.x(),xy.y());
+        if(!ground||!supportHeightAllowed(support,ground->z-previous_z,(xy-previous.head<2>()).norm())||
+           !supportHeightAllowed(support,ground->z-start_ground->z,(xy-body.head<2>()).norm())) {
+          valid=false;break;
+        }
+        const Eigen::Vector3d sample(xy.x(),xy.y(),ground->z+support.source.body_reference_height_m);
+        const double yaw=std::atan2(tangent.y(),tangent.x());
+        // Sample *coupled* translation/yaw, including the corner's rotation
+        // travel, instead of checking every yaw at every position. This is a
+        // guide only; the unchanged native final spline sweep is authoritative.
+        const double turn=std::atan2(std::sin(yaw-previous_yaw),std::cos(yaw-previous_yaw));
+        const double travel=(sample-previous).norm()+bodyExtent(map.bodyEnvelope())*std::abs(turn);
+        const int subdivisions=std::max(1,int(std::ceil(travel/(map.getResolution()*.5))));
+        for(int k=1;k<=subdivisions&&valid;++k) {
+          const double fraction=double(k)/subdivisions;
+          valid=collision_free(previous+fraction*(sample-previous),previous_yaw+fraction*turn);
+        }
+        if(valid)path.push_back(sample);
+        previous=sample;previous_yaw=yaw;previous_z=ground->z;
+      }
+      if(!valid)continue;
+      out.target.valid=true;out.target.arc=arc;out.target.point=path.back();
+      out.target.reason="reference_target_visible_side";out.support_path=std::move(path);
+      out.forward_bend=true;return true;
+    }
+  }
+  return false;
+}
+
 // Shared source-support and rotation geometry. PlanningGeometry generates a
 // candidate, not a FREE certificate or a command braking proof. The strict
 // compatibility path keeps its independent observed-evidence checks.
@@ -48,7 +149,7 @@ template<class Support> inline VisibleReferenceTarget selectSideTarget(
     const DiscreteReference& route,const Eigen::Vector3d& body,double measured_yaw,
     double progress,double horizon,const Support& support,GridMap& map,const std::string& frame,
     const SolveBudget::Ptr& budget,std::size_t query_limit,CollisionPolicy policy,const BrakingModel* braking,
-    BodyHeadingPolicy heading_policy=BodyHeadingPolicy::PathTangent) {
+    BodyHeadingPolicy heading_policy=BodyHeadingPolicy::PathTangent,bool prefer_forward_bend=false) {
   const bool observed_evidence=policy==CollisionPolicy::ObservedEvidence;
   VisibleReferenceTarget out;out.target.reason=observed_evidence ? "waiting_observed_side_target" : "waiting_side_target";
   if(!body.allFinite()||!std::isfinite(measured_yaw)||!std::isfinite(progress)||
@@ -75,6 +176,18 @@ template<class Support> inline VisibleReferenceTarget selectSideTarget(
   const auto model_body=modeled?modeledBody(support,body):std::optional<Eigen::Vector3d>{};
   if(modeled) {if(!model_body||std::abs(body.z()-model_body->z())>.15)return out;}
   else if(!body_support||std::abs(body.z()-body_support->z-support.source.body_reference_height_m)>.15)return out;
+  // A measured entry-turn collision should first try translating while
+  // turning. Keep the old ordering for normal target fallback and strict
+  // callers. This is still a bounded guidance search in the SAME native map;
+  // do not apply flat-height Bezier construction to stair support.
+  bool forward_attempted=false;
+  if constexpr(std::is_same_v<Support,MotionSupport>) {
+    if(prefer_forward_bend&&!observed_evidence&&heading_policy==BodyHeadingPolicy::PathTangent) {
+      forward_attempted=true;
+      if(forwardSideBend(out,route,body,measured_yaw,progress,horizon,support,map,budget,query_limit,collision_free))
+        return out;
+    }
+  }
   // At most 40 candidates. Prefer progress but allow a pure side step to gain
   // visibility. Once off the route, retain that side rather than oscillating.
   for(double advance:{.65,.40,.20,0.})for(double side:sides)for(double offset:{.45,.65,.85,1.05,1.25}) {
@@ -152,6 +265,16 @@ template<class Support> inline VisibleReferenceTarget selectSideTarget(
     out.target.valid=true;out.target.arc=arc;out.target.point=path.back();
     out.target.reason="reference_target_visible_side";out.support_path=std::move(path);return out;
   }
+  // Preserve every existing successful straight/rotation candidate. Only a
+  // failed formal flat-ground detour tries the extra forward-bending family,
+  // with the SAME query counter/deadline. Stair support and strict compatibility
+  // policies are unchanged; they must not borrow flat side-floor geometry.
+  if constexpr(std::is_same_v<Support,MotionSupport>) {
+    if(!forward_attempted&&!observed_evidence&&heading_policy==BodyHeadingPolicy::PathTangent)
+      forwardSideBend(out,route,body,measured_yaw,progress,horizon,support,map,budget,query_limit,collision_free);
+  }
+  if(!out.target.valid&&(!solveAllowed(budget)||out.target.queries>=query_limit))
+    out.target.reason="visible_side_target_budget_exhausted";
   return out;
 }
 } // namespace side_target_detail
@@ -163,19 +286,19 @@ inline VisibleReferenceTarget selectPlanningSideTarget(
     const DiscreteReference& route,const Eigen::Vector3d& body,double measured_yaw,
     double progress,double horizon,const MotionSupport& support,GridMap& map,const std::string& frame,
     const SolveBudget::Ptr& budget,std::size_t query_limit=1024,
-    BodyHeadingPolicy heading_policy=BodyHeadingPolicy::PathTangent) {
+    BodyHeadingPolicy heading_policy=BodyHeadingPolicy::PathTangent,bool prefer_forward_bend=false) {
   return side_target_detail::selectSideTarget(route,body,measured_yaw,progress,horizon,support,map,frame,
-      budget,query_limit,side_target_detail::CollisionPolicy::PlanningGeometry,nullptr,heading_policy);
+      budget,query_limit,side_target_detail::CollisionPolicy::PlanningGeometry,nullptr,heading_policy,prefer_forward_bend);
 }
 
 inline VisibleReferenceTarget selectPlanningSideTarget(
     const DiscreteReference& route,const Eigen::Vector3d& body,double measured_yaw,
     double progress,double horizon,const PlanningSupport& support,GridMap& map,const std::string& frame,
     const SolveBudget::Ptr& budget,std::size_t query_limit=1024,
-    BodyHeadingPolicy heading_policy=BodyHeadingPolicy::PathTangent) {
+    BodyHeadingPolicy heading_policy=BodyHeadingPolicy::PathTangent,bool prefer_forward_bend=false) {
   // Flat behavior is deliberately identical to the existing implementation.
   if(const auto* flat=support.flatSupport())return selectPlanningSideTarget(route,body,measured_yaw,
-      progress,horizon,*flat,map,frame,budget,query_limit,heading_policy);
+      progress,horizon,*flat,map,frame,budget,query_limit,heading_policy,prefer_forward_bend);
   return side_target_detail::selectSideTarget(route,body,measured_yaw,progress,horizon,support,map,frame,
       budget,query_limit,side_target_detail::CollisionPolicy::PlanningGeometry,nullptr,heading_policy);
 }

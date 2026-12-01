@@ -36,6 +36,7 @@ struct ReferenceSearchFailureDiagnostic {
   double query_yaw{0.};
   int native_result{0};
   bool planned_splice{false};
+  std::optional<Eigen::Vector3d> start_rpy{};
 };
 
 inline const char *referenceSearchStartRole(const ReferenceSearchFailureDiagnostic &query) {
@@ -68,7 +69,9 @@ inline std::string describeReferenceSearchFailure(GridMap &map,
   if(budget&&budget->remainingSeconds()<.020) {
     out<<" evidence=skipped_diagnostic_budget";return out.str();
   }
-  out<<" search_start_evidence={"<<map.describeInflateOccupancy(query.start,query.query_yaw)<<"}";
+  out<<" search_start_evidence={"<<(query.start_rpy?
+      map.describeInflateOccupancy(query.start,query.start_rpy->z(),query.start_rpy->y(),query.start_rpy->x()):
+      map.describeInflateOccupancy(query.start,query.query_yaw))<<"}";
   if(budget&&budget->remainingSeconds()<.010) {
     out<<" acquired_body_evidence=skipped_diagnostic_budget";return out.str();
   }

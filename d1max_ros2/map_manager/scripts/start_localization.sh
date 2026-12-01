@@ -3,7 +3,7 @@ set -euo pipefail
 D1MAX_LOCALIZATION_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${D1MAX_LOCALIZATION_SCRIPT_DIR}/../../d1max_ros2_env.sh"
 set +u
-source /home/dndx/d1max_nav_ws/install/setup.bash
+source /home/dndx/d1max/nav_ws/install/setup.bash
 set -u
 export RMW_IMPLEMENTATION=rmw_zenoh_cpp
 export ROS_DOMAIN_ID=24

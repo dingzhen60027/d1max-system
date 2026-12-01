@@ -323,7 +323,7 @@ def resolve_monitor_release():
         else:
             value = "@mainline"
     if value == "@mainline":
-        workspace = Path(os.environ.get("D1MAX_NAV_ROOT", "/home/dndx/d1max_nav_ws")).resolve(strict=True)
+        workspace = Path(os.environ.get("D1MAX_NAV_ROOT", "/home/dndx/d1max/nav_ws")).resolve(strict=True)
         helper = workspace / "tools/release/single_floor_entry_preflight.py"
         spec = importlib.util.spec_from_file_location("d1max_monitor_release_selector", helper)
         if spec is None or spec.loader is None:

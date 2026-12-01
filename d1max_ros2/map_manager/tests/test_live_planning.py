@@ -316,6 +316,30 @@ display:
         self.assertEqual(paused['label'], '已定位 · 输出暂缓')
         self.assertNotEqual(paused['tone'], 'ready')
 
+    def test_paused_map_output_with_held_alignment_is_disclosed_not_waiting(self):
+        # Field 2026-11-23: the follower kept running on odometry with the last
+        # map alignment while every display said "waiting for localization".
+        # This is disclosure only: never a lock, readiness or permission.
+        health = {'session_id': IDENTIFIER, 'wall_time': 99.9, 'state': 'tracking',
+                  'localized': False, 'map_localized': False, 'continuous_pose_valid': False,
+                  'local_epoch': 2, 'active_seed_ns': 'seed', 'confirmed_seed_ns': 'seed',
+                  'verified_confirmations': 3,
+                  'navigation': {'valid': False, 'epoch': 2, 'seed_id': 'seed',
+                                 'received_at_unix': 99.9, 'fault': 'global_correction_jump',
+                                 'display_hold': {'active': True, 'age_sec': 14.2,
+                                                  'reason': 'global_correction_jump'}}}
+        stages = _stages('running', health, {}, {}, now=100.)
+        loc = stages['localization']
+        self.assertEqual((loc['label'], loc['tone']), ('地图对齐保持 · 里程计', 'warning'))
+        self.assertIn('14 s', loc['detail'])
+        self.assertTrue(all(stage['tone'] != 'ready' for stage in stages.values()))
+        for change in ({'seed_id': 'old'}, {'epoch': 1}, {'received_at_unix': 99.3},
+                       {'display_hold': {'active': False}},
+                       {'display_hold': {'active': True, 'age_sec': -1}}):
+            current = deepcopy(health); current['navigation'].update(change)
+            self.assertNotEqual(_stages('running', current, {}, {}, now=100.)['localization']['label'],
+                                '地图对齐保持 · 里程计')
+
     def test_seed_confirmation_and_epoch_reset_are_distinct_display_states(self):
         health = {'session_id': IDENTIFIER, 'wall_time': 100., 'localized': False,
                   'initial_pose_ready': True, 'state': 'acquiring', 'local_epoch': 2,

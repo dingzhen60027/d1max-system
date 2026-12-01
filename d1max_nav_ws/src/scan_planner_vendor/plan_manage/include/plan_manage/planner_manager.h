@@ -64,10 +64,13 @@ namespace scan_planner
                          rclcpp::CallbackGroup::SharedPtr map_callback_group = {});
     void setLocalReference(const std::vector<Eigen::Vector3d> &points,bool final_endpoint_reseed=false,
                            bool has_start_projection_connector=false,
-                           std::shared_ptr<const PlanningSupport> geometry_support={}) {
+                           std::shared_ptr<const PlanningSupport> geometry_support={},
+                           bool forward_bend=false,bool reversing_portal=false) {
       local_reference_=points;final_endpoint_reseed_=final_endpoint_reseed;
+      local_reference_reversing_portal_=reversing_portal;
       local_reference_has_projection_connector_=has_start_projection_connector;
       local_reference_support_=std::move(geometry_support);
+      local_reference_forward_bend_=forward_bend;
     }
     void setMeasuredBodyPose(const MeasuredBodyPose &pose, const std::string &frame, double maximum_age) {
       measured_body_pose_=pose; measured_body_frame_=frame; measured_body_maximum_age_=maximum_age;
@@ -154,7 +157,9 @@ namespace scan_planner
     std::vector<Eigen::Vector3d> local_reference_;
     std::shared_ptr<const PlanningSupport> local_reference_support_;
     bool local_reference_has_projection_connector_{false};
+    bool local_reference_forward_bend_{false};
     bool final_endpoint_reseed_{false};
+    bool local_reference_reversing_portal_{false};
     std::string last_failure_phase_{"failed_optimization"};
     std::optional<ReferenceSearchFailureDiagnostic> reference_failure_diagnostic_;
     std::chrono::steady_clock::time_point next_reference_failure_diagnostic_{};

@@ -16,9 +16,13 @@ class TypedDisplayContext:
 
     Identity can outlive a short source gap for displaying an immutable route.
     It is never a pose sample, collision proof or permission to execute.
+    ``held`` discloses a display-only body drawn from real odometry and the
+    last real map alignment while the paired map output is paused; it never
+    makes ``ready`` true.
     """
     identity: tuple | None
     ready: bool
+    held: dict | None = None
 
 
 class TypedViewState:

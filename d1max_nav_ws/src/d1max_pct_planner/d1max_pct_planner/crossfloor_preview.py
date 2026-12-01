@@ -12,7 +12,7 @@ import yaml
 from .crossfloor_route import (validate_config, plan_crossfloor, _masked_tomogram,
                               _native_route, _check_stair_profile, _check_leg,
                               checked_landing_adjustment, STAIR_REFINEMENT_PROOF, LEGS,
-                              _stationary_floor_leg)
+                              _stationary_floor_leg, _inside_roi)
 from .path_quality import path_quality
 from .tomogram_map import TomogramMap
 from .crossfloor_partial import endpoint_region, plan_partial_stair
@@ -77,6 +77,10 @@ class _FixedStairCache:
 
     def compiled_bundle(self):
         return deepcopy(self._compiled)
+
+    def approach_legs(self, masked, settings, start, layer, floor):
+        from .compiled_stair_connector import join_flat_approach
+        return join_flat_approach(self._compiled, masked, settings, start, layer, floor)
 
     def _key(self, tomogram, name, begin, end, settings):
         if name not in ('stair_lower', 'stair_upper'):
@@ -317,6 +321,15 @@ class CrossfloorPreviewRoute:
             checks = self.tomogram.validate_path(result['path'], result['layer_ids'])
             return {**result, **checks, 'source_tomogram_sha256': self.tomogram.sha256,
                     'execution_authorized': False, 'route_type': 'same_floor', 'floor': first}
+        if self.settings.get('compiled_stair_connector') and _inside_roi(start, self.settings['stair_roi']):
+            flight = 'stair_' + first
+            masked, _ = self._resources(flight, self.settings)
+            legs = self._fixed_stairs.approach_legs(masked, self.settings, start, start_layer, first)
+            if legs:
+                result = plan_partial_stair(self.tomogram, self.settings, start, goal,
+                    start_layer, goal_layer, resources=self._resources,
+                    regions=(flight, last), prepared_legs=legs)
+                return _as_preview(result, self.tomogram, time.monotonic()-began)
         raw = deepcopy(self.raw)
         reverse = first == 'upper'
         a, b = (goal, start) if reverse else (start, goal)

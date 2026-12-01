@@ -1985,7 +1985,17 @@ TEST(LocalFollowerNative,RawSupportHeightNoiseIsNotAnotherNativeCollisionClassif
  ASSERT_TRUE(f.initial_commit);ASSERT_TRUE(f.command(100.05,.01,.2,1));
  GridMapTestAccess::voxel(f.map,{.75,0.,.55},2.);
  const auto proof=Access::checkCurve(f.native,f.map,100050000000LL,true);
- ASSERT_TRUE(proof);EXPECT_FALSE(proof->valid);EXPECT_EQ(proof->reason,"occupied");
+ // Raw support noise is not a second collision classifier. The real native
+ // obstacle still truncates the incumbent: do not mistake its clear prefix
+ // for permission to execute the blocked tail, or for an immediate collision.
+ ASSERT_TRUE(proof);EXPECT_TRUE(scan_planner::executableCollisionPrefix(*proof));
+ EXPECT_GT(proof->checked_to_time,proof->valid_start_time);
+ EXPECT_LT(proof->checked_to_time,proof->curve_duration);
+ ASSERT_TRUE(f.native.consumeCommittedCollisionAt(100050000000LL));
+ // The same noisy support must never conceal an actual near-body obstacle.
+ GridMapTestAccess::voxel(f.map,{.20,0.,.55},2.);
+ const auto near=Access::checkCurve(f.native,f.map,100050000000LL,true);
+ ASSERT_TRUE(near);EXPECT_FALSE(near->valid);EXPECT_EQ(near->reason,"occupied");
 }
 TEST(LocalFollowerNative,ReservedEntrySpeedMismatchRequestsOneActualReseedNotPermanentSpliceWait) {
  Integrated f(true,false,{},tag(1,{0,0,.55},{.2,0,0},Eigen::Vector3d::Zero()));

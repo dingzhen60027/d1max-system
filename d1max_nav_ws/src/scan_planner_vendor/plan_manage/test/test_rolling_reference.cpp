@@ -146,3 +146,41 @@ TEST(RollingReference, FixedStairLiteralPortalMayChangeOnlyItsFirstVertexOwner) 
   changed=b;changed.segment_id="landing";changed.segment_kind="floor";changed.required_mode="general";
   EXPECT_FALSE(scan_planner::rollingReferenceExtension(a,changed,true));
 }
+
+TEST(RollingReference, ReversingStairPortalKeepsOnlyApproachUntilMeasuredOwnershipChanges) {
+  const auto labeled=[](double approach,const Point& outgoing) {
+    Ref r;r.schema_version=2;r.point_reference="body_center";r.segment_id="upper_floor";
+    r.segment_kind="floor";r.required_mode="general";
+    for(int i=-4;i<=6;++i) {
+      const Point xyz=i<0?Point(i*approach/4.,0.,0.):(.10*i*outgoing).eval();
+      geometry_msgs::msg::PoseStamped p;
+      p.pose.position.x=xyz.x();p.pose.position.y=xyz.y();p.pose.position.z=xyz.z();
+      r.path.poses.push_back(p);
+      r.point_segment_ids.push_back(i<0?"upper_floor":"stair_upper");
+      r.point_segment_kinds.push_back(i<0?"floor":"stair_down");
+      r.point_required_modes.push_back(i<0?"general":"stair");
+    }
+    return r;
+  };
+  for(double remaining:{1.31,.5,.19,.125}) {
+    auto r=labeled(remaining,Point(-.94,.33,-.15));
+    const auto approach=scan_planner::reversingPortalApproach(r);
+    ASSERT_TRUE(approach);ASSERT_EQ(approach->size(),5u);
+    EXPECT_TRUE(approach->back().isZero());EXPECT_NEAR(approach->front().x(),-remaining,1e-9);
+    r.path.poses.erase(r.path.poses.begin(),r.path.poses.begin()+4);
+    r.point_segment_ids.assign(r.path.poses.size(),"stair_upper");
+    r.point_segment_kinds.assign(r.path.poses.size(),"stair_down");
+    r.point_required_modes.assign(r.path.poses.size(),"stair");
+    r.segment_id="stair_upper";r.segment_kind="stair_down";r.required_mode="stair";
+    EXPECT_FALSE(scan_planner::reversingPortalApproach(r));
+  }
+  for(const Point& out:{Point(1.,0.,-.3),Point(0.,1.,-.3),Point(-.25,1.,-.3)})
+    EXPECT_FALSE(scan_planner::reversingPortalApproach(labeled(1.,out)));
+  auto flat=labeled(1.,Point(-1.,0.,0.));
+  flat.point_segment_kinds.assign(flat.path.poses.size(),"floor");
+  flat.point_required_modes.assign(flat.path.poses.size(),"general");
+  EXPECT_FALSE(scan_planner::reversingPortalApproach(flat));
+  auto wrong_owner=labeled(1.,Point(-1.,0.,0.));
+  wrong_owner.segment_id="stair_upper";wrong_owner.segment_kind="stair_down";wrong_owner.required_mode="stair";
+  EXPECT_FALSE(scan_planner::reversingPortalApproach(wrong_owner));
+}

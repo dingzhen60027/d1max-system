@@ -10,7 +10,7 @@ import yaml
 
 from d1max_pct_planner import crossfloor_preview as preview
 from d1max_pct_planner.compiled_stair_connector import (
-    MAX_POINTS, PROOF, SCHEMA, load_compiled_stair_connector, map_settings_sha256,
+    MAX_POINTS, PROOF, SCHEMA, join_flat_approach, load_compiled_stair_connector, map_settings_sha256,
 )
 from d1max_pct_planner.crossfloor_route import plan_crossfloor, validate_config
 from d1max_pct_planner.tomogram_map import TomogramMap
@@ -62,6 +62,62 @@ def test_current_polyline_has_its_own_proof_and_not_quintic_or_motion_authority(
         assert raw['checks']
         assert np.array_equal(raw['path'], paths()[name][0])
     assert result['dependency_files'][str(compiled.bundle)] == compiled.raw['compiled_stair_connector']['sha256']
+
+
+@pytest.mark.parametrize('floor,layer,z', [('lower', 0, 0.), ('upper', 1, 3.)])
+def test_rejoin_level_stair_approach_without_crossing_obstacles_or_floors(floor, layer, z):
+    # Overlapping XY at two distinct heights. At either portal the first two
+    # metres of the compiled flight are level. A real TomogramMap checks the
+    # entire new chord, including occupied cells strictly between its ends.
+    raw = np.zeros((5, 2, 81, 11), dtype=np.float32)
+    raw[3, 1] = 3.
+    raw[4] = raw[3] + 1.5
+    def grid():
+        return TomogramMap(dict(data=raw, resolution=.1, center=[1.,0.],
+            slice_h0=0., slice_dh=1., selected_source_layers=[0,1]))
+    direction = 1 if floor == 'lower' else -1
+    route = np.array([[0,0,z], [1,0,z], [2,0,z], [3,0,z+.3*direction]], dtype=float)
+    flight = 'stair_' + floor
+    def bundle(route):
+        return {'legs': {flight: dict(path=route[::direction], layer_ids=[layer]*len(route)),
+                         'stair_lower' if layer else 'stair_upper': {}}}
+    settings = {'limits': {'max_selection_height_error_m': .08}}
+    start = [1., .2, z]
+    args = (settings, start, layer, floor)
+    clear = grid()
+    legs = join_flat_approach(bundle(route), clear, *args)
+    joined = next(v for k, v in legs.items() if k[0] == flight)
+    points = np.array(joined['path'])[::direction]
+    np.testing.assert_array_equal(points[0], start)
+    assert points[1,0] > start[0] and np.all(np.diff(points[:,0]) > 0.)
+    np.testing.assert_array_equal(points[-1], route[-1])
+    assert join_flat_approach(bundle(route), clear, settings, [1,0,z+3.], layer, floor) is None
+    assert join_flat_approach(bundle(route), clear, settings, start, 1-layer, floor) is None
+    assert join_flat_approach(bundle(route), clear, settings, [1,.4,z], layer, floor) is None
+    assert join_flat_approach(bundle(route), clear, settings, [0,0,z], layer, floor) is None
+    hairpin = np.array([[0,0,z], [1.5,0,z], [3,0,z], [3,.4,z], [1,.4,z],
+                        [0,.4,z], [-1,.4,z+.3*direction]])
+    assert join_flat_approach(bundle(hairpin), clear, *args) is None
+    _, wall_y = clear.index([1., .1])
+    raw[0,layer,:,wall_y] = 50.
+    assert join_flat_approach(bundle(route), grid(), *args) is None
+
+
+def test_approach_continues_across_two_native_slices_on_one_physical_floor():
+    # Only contiguous overlap permits a native slice change on the new chord.
+    raw = np.zeros((5, 2, 81, 11), dtype=np.float32)
+    raw[4] = 1.5
+    grid = TomogramMap(dict(data=raw, resolution=.1, center=[1.,0.],
+        slice_h0=0., slice_dh=1., selected_source_layers=[0,1]))
+    flight = dict(path=[[0,0,0], [.8,0,0], [1.,0,0], [2.,0,0], [2.5,0,.25]],
+                  layer_ids=[0,0,1,1,1])
+    bundle = {'legs': {'stair_lower': flight, 'stair_upper': {}}}
+    settings = {'limits': {'max_selection_height_error_m': .08}}
+    for start_x, layer in ((.75, 0), (1.25, 1)):
+        legs = join_flat_approach(bundle, grid, settings, [start_x,.2,0], layer, 'lower')
+        joined = legs['stair_lower', 'start', 'landing']
+        assert joined['path'][1,0] > 1.
+        assert list(joined['layer_ids'][:2]) == [layer, 1]
 
 
 @pytest.mark.parametrize('key,value', [

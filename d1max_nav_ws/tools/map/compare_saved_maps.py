@@ -14,7 +14,7 @@ from rclpy.qos import QoSProfile, DurabilityPolicy, ReliabilityPolicy
 from sensor_msgs.msg import PointCloud2, PointField
 
 ROOT = Path(__file__).resolve().parents[2]
-APP = Path(os.environ.get('D1MAX_APP_ROOT') or Path.home()/'智元四足机器人D1 Max二次开发文档资料包v0.1.0/d1max_ros2')
+APP = Path(os.environ.get('D1MAX_APP_ROOT') or Path.home()/'d1max/platform/d1max_ros2')
 RUN = ROOT / 'maps/runs/20260919_125722_855277_central_imu_faster_lio_sc_pgo_zenoh'
 OUT = ROOT / 'log/map_comparison/central_imu_20260919'
 SOURCES = [('RAW - Faster-LIO before loop', RUN / 'd1max_map_20260919_131415.pcd'),

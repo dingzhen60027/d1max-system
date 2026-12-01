@@ -157,8 +157,10 @@ full ROS scheduling and physical navigation remain separate acceptance work.
 
 The platform remains holonomic, but the **default navigation strategy is
 forward + continuous steering, with body `vy` exactly zero**. The legacy
-`align_then_forward` parameter selects this strategy; it does not mean a
-stop/fully-align/go state machine. Saved lateral profiles are not the default.
+`align_then_forward` parameter selects this strategy. Ordinary front-path
+following is not a stop/fully-align/go state machine; rear-path acquisition
+has the compact-turn exception described below. Saved lateral profiles are
+not the default.
 
 Measured XYZ projection on the committed SCAN curve supplies tangent, curvature
 and progress. Forward demand follows the curve speed and along-track error;
@@ -168,6 +170,18 @@ Yaw combines curvature times the accepted forward command, soft proportional
 heading correction, and measured angular-rate damping. The soft error is
 `e - s*tanh(e/s)`: its slope is bounded by one, without an engage/release angle,
 fixed 20% turn relay, reversal latch, or an assumed inertia predictor.
+
+When the accepted path initially faces behind the body, `RearTurnTranslation`
+keeps the forward target at zero until the existing heading threshold, then
+smoothly blends the unchanged following law back in down to half that angle
+(current profile: 0.8 to 0.4 rad). This prevents the SDK response map from
+turning a small early forward demand into a wide advancing turn. Both path
+and corrected heading must enter this band. The maneuver survives same-task
+curve replacement and temporary pauses; a new task or cancellation clears it.
+It does not retain a long rotation branch once the path is in front: the
+existing rear sign policy and Native rotation sweep remain authoritative.
+An already moving command decelerates through the same conditioner, never an
+instantaneous zero. No extra collision check, timeout or task gate is added.
 
 Heading and cross-track feedback are evaluated at the ordered projection;
 curvature anticipates the same accepted curve's .40–.80 m spatial chord. The
@@ -285,7 +299,7 @@ body has stopped. Mixed-axis response and physical speed are uncalibrated.
 Pure sensitivity reproduction (no ROS initialization or vendor SDK linkage):
 
 ```bash
-cd /home/dndx/d1max_nav_ws
+cd /home/dndx/d1max/nav_ws
 bash tools/validation/run_sdk_mapping_inertia.sh /tmp/d1max-control-sensitivity
 ```
 

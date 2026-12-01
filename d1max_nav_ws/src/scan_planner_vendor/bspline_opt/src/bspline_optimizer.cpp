@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <optional>
 #include <bspline_opt/reference_path.hpp>
 #include <bspline_opt/whole_spline_collision.hpp>
 #include <bspline_opt/planar_curvature_cost.hpp>
@@ -138,9 +139,91 @@ namespace scan_planner
     else last_failure_phase_="failed_rebound_search";
   }
 
-  /* This function is very similar to check_collision_and_rebound(). 
-   * It was written separately, just because I did it once and it has been running stably since March 2020.
-   * But I will merge then someday.*/
+  namespace {
+  // Walk from the middle of the ordered A* path toward this control point's
+  // normal plane. Each call owns its result; neighbouring planes may not cross.
+  std::optional<Eigen::Vector3d> pathPlaneIntersection(
+      const std::vector<Eigen::Vector3d>& path, const Eigen::Vector3d& origin,
+      const Eigen::Vector3d& normal)
+  {
+    int current = static_cast<int>(path.size()) / 2;
+    double distance = normal.dot(path[current] - origin);
+    const int step = distance >= 0.0 ? -1 : 1;
+    for (int next = current + step; next >= 0 && next < static_cast<int>(path.size()); next += step) {
+      const double next_distance = normal.dot(path[next] - origin);
+      const double denominator = distance - next_distance;
+      if (distance * next_distance <= 0.0 && std::abs(denominator) >= 1e-8) {
+        Eigen::Vector3d intersection = path[current] +
+            (distance / denominator) * (path[next] - path[current]);
+        if (intersection.allFinite()) return intersection;
+      }
+      current = next;
+      distance = next_distance;
+    }
+    return std::nullopt;
+  }
+  } // namespace
+
+  bool BsplineOptimizer::assignReboundDirections(
+      const std::vector<Eigen::Vector3d>& path, std::pair<int, int> collision,
+      std::pair<int, int> coverage)
+  {
+    if (path.size() < 2) return false;
+    const auto [first, last] = collision;
+    std::fill(cps_.flag_temp.begin() + coverage.first,
+              cps_.flag_temp.begin() + coverage.second + 1, false);
+    int last_seed = -1;
+    const auto seed = [&](int index, const Eigen::Vector3d& base, const Eigen::Vector3d& direction) {
+      cps_.base_point[index].push_back(base);
+      cps_.direction[index].push_back(direction);
+      cps_.flag_temp[index] = true;
+      last_seed = index;
+    };
+
+    const double resolution = grid_map_->getResolution();
+    for (int j = first + 1; j < last; ++j) {
+      const Eigen::Vector3d control = cps_.points.col(j);
+      const auto intersection = pathPlaneIntersection(path, control,
+          cps_.points.col(j + 1) - cps_.points.col(j - 1));
+      if (!intersection) continue;
+      const Eigen::Vector3d delta = *intersection - control;
+      const double length = delta.norm();
+      if (!std::isfinite(length) || length <= 1e-5) continue;
+      const Eigen::Vector3d direction = delta / length;
+      const double yaw = estimateControlPointYaw(cps_.points, j);
+      for (double a = length; a >= 0.0; a -= resolution) {
+        const bool occupied = queryOccupancy(control + a * direction, yaw) != 0;
+        if (occupied || a < resolution) {
+          seed(j, control + (occupied ? a + resolution : a) * direction, direction);
+          break;
+        }
+      }
+    }
+
+    // A one-edge collision has no interior control. Seed from its midpoint.
+    if (last == first + 1) {
+      const Eigen::Vector3d midpoint = (cps_.points.col(first) + cps_.points.col(last)) * 0.5;
+      const auto intersection = pathPlaneIntersection(path, midpoint,
+          cps_.points.col(last) - cps_.points.col(first));
+      if (intersection && (*intersection - midpoint).norm() > 0.01)
+        seed(first, cps_.points.col(first), (*intersection - midpoint).normalized());
+    }
+    if (last_seed < 0) return false;
+
+    // Only propagate a constraint pair appended in this segment. Retain the
+    // original right-to-left preference between independently seeded controls.
+    int source = last_seed;
+    for (int j = coverage.second; j >= coverage.first; --j) {
+      if (cps_.flag_temp[j]) {
+        source = j;
+      } else {
+        cps_.base_point[j].push_back(cps_.base_point[source].back());
+        cps_.direction[j].push_back(cps_.direction[source].back());
+      }
+    }
+    return true;
+  }
+
   std::vector<std::vector<Eigen::Vector3d>> BsplineOptimizer::initControlPoints(Eigen::MatrixXd &init_points, bool flag_first_init /*= true*/)
   {
     if (flag_first_init) use_actual_stair_curve_=false;
@@ -371,153 +454,8 @@ namespace scan_planner
       //cout << "final:" << "i = " << i << " first = " << final_segment_ids[i].first << " second = " << final_segment_ids[i].second << endl;
     }
 
-    /*** Assign data to each segment ***/
-    for (size_t i = 0; i < segment_ids.size(); i++)
-    {
-      if (i >= a_star_paths.size() || a_star_paths[i].size() < 2)
-      {
-        RCLCPP_WARN(rclcpp::get_logger("bspline_opt"),
-                    "Skip invalid A-star path while assigning control point directions");
-        continue;
-      }
-
-      // step 1
-      for (int j = final_segment_ids[i].first; j <= final_segment_ids[i].second; ++j)
-        cps_.flag_temp[j] = false;
-
-      // step 2
-      int got_intersection_id = -1;
-      for (int j = segment_ids[i].first + 1; j < segment_ids[i].second; ++j)
-      {
-        Eigen::Vector3d ctrl_pts_law(cps_.points.col(j + 1) - cps_.points.col(j - 1)), intersection_point;
-        int Astar_id = a_star_paths[i].size() / 2, last_Astar_id; // Let "Astar_id = id_of_the_most_far_away_Astar_point" will be better, but it needs more computation
-        double val = (a_star_paths[i][Astar_id] - cps_.points.col(j)).dot(ctrl_pts_law), last_val = val;
-        while (Astar_id >= 0 && Astar_id < (int)a_star_paths[i].size())
-        {
-          last_Astar_id = Astar_id;
-
-          if (val >= 0)
-            --Astar_id;
-          else
-            ++Astar_id;
-
-          if (Astar_id < 0 || Astar_id >= (int)a_star_paths[i].size())
-            break;
-
-          val = (a_star_paths[i][Astar_id] - cps_.points.col(j)).dot(ctrl_pts_law);
-
-          if (val * last_val <= 0 && (abs(val) > 0 || abs(last_val) > 0)) // val = last_val = 0.0 is not allowed
-          {
-            const double denom = ctrl_pts_law.dot(a_star_paths[i][Astar_id] - a_star_paths[i][last_Astar_id]);
-            if (std::abs(denom) < 1e-8)
-              break;
-
-            intersection_point =
-                a_star_paths[i][Astar_id] +
-                ((a_star_paths[i][Astar_id] - a_star_paths[i][last_Astar_id]) *
-                 (ctrl_pts_law.dot(cps_.points.col(j) - a_star_paths[i][Astar_id]) / denom) // = t
-                );
-
-            //cout << "i=" << i << " j=" << j << " Astar_id=" << Astar_id << " last_Astar_id=" << last_Astar_id << " intersection_point = " << intersection_point.transpose() << endl;
-
-            got_intersection_id = j;
-            break;
-          }
-        }
-
-        if (got_intersection_id >= 0)
-        {
-          cps_.flag_temp[j] = true;
-          double length = (intersection_point - cps_.points.col(j)).norm();
-          if (length > 1e-5)
-          {
-            for (double a = length; a >= 0.0; a -= grid_map_->getResolution())
-            {
-              Eigen::Vector3d sample_pt = (a / length) * intersection_point + (1 - a / length) * cps_.points.col(j);
-              double sample_yaw = estimateControlPointYaw(cps_.points, j);
-              occ = queryOccupancy(sample_pt, sample_yaw);
-
-              if (occ || a < grid_map_->getResolution())
-              {
-                if (occ)
-                  a += grid_map_->getResolution();
-                cps_.base_point[j].push_back((a / length) * intersection_point + (1 - a / length) * cps_.points.col(j));
-                cps_.direction[j].push_back((intersection_point - cps_.points.col(j)).normalized());
-                break;
-              }
-            }
-          }
-        }
-      }
-
-      /* Corner case: the segment length is too short. Here the control points may outside the A* path, leading to opposite gradient direction. So I have to take special care of it */
-      if (segment_ids[i].second - segment_ids[i].first == 1)
-      {
-        Eigen::Vector3d ctrl_pts_law(cps_.points.col(segment_ids[i].second) - cps_.points.col(segment_ids[i].first)), intersection_point;
-        Eigen::Vector3d middle_point = (cps_.points.col(segment_ids[i].second) + cps_.points.col(segment_ids[i].first)) / 2;
-        int Astar_id = a_star_paths[i].size() / 2, last_Astar_id; // Let "Astar_id = id_of_the_most_far_away_Astar_point" will be better, but it needs more computation
-        double val = (a_star_paths[i][Astar_id] - middle_point).dot(ctrl_pts_law), last_val = val;
-        while (Astar_id >= 0 && Astar_id < (int)a_star_paths[i].size())
-        {
-          last_Astar_id = Astar_id;
-
-          if (val >= 0)
-            --Astar_id;
-          else
-            ++Astar_id;
-
-          if (Astar_id < 0 || Astar_id >= (int)a_star_paths[i].size())
-            break;
-
-          val = (a_star_paths[i][Astar_id] - middle_point).dot(ctrl_pts_law);
-
-          if (val * last_val <= 0 && (abs(val) > 0 || abs(last_val) > 0)) // val = last_val = 0.0 is not allowed
-          {
-            const double denom = ctrl_pts_law.dot(a_star_paths[i][Astar_id] - a_star_paths[i][last_Astar_id]);
-            if (std::abs(denom) < 1e-8)
-              break;
-
-            intersection_point =
-                a_star_paths[i][Astar_id] +
-                ((a_star_paths[i][Astar_id] - a_star_paths[i][last_Astar_id]) *
-                 (ctrl_pts_law.dot(middle_point - a_star_paths[i][Astar_id]) / denom) // = t
-                );
-
-            if ((intersection_point - middle_point).norm() > 0.01) // 1cm.
-            {
-              cps_.flag_temp[segment_ids[i].first] = true;
-              cps_.base_point[segment_ids[i].first].push_back(cps_.points.col(segment_ids[i].first));
-              cps_.direction[segment_ids[i].first].push_back((intersection_point - middle_point).normalized());
-
-              got_intersection_id = segment_ids[i].first;
-            }
-            break;
-          }
-        }
-      }
-
-      //step 3
-      if (got_intersection_id >= 0)
-      {
-        for (int j = got_intersection_id + 1; j <= final_segment_ids[i].second; ++j)
-          if (!cps_.flag_temp[j])
-          {
-            cps_.base_point[j].push_back(cps_.base_point[j - 1].back());
-            cps_.direction[j].push_back(cps_.direction[j - 1].back());
-          }
-
-        for (int j = got_intersection_id - 1; j >= final_segment_ids[i].first; --j)
-          if (!cps_.flag_temp[j])
-          {
-            cps_.base_point[j].push_back(cps_.base_point[j + 1].back());
-            cps_.direction[j].push_back(cps_.direction[j + 1].back());
-          }
-      }
-      else
-      {
-        // Just ignore, it does not matter ^_^.
-        // ROS_ERROR("Failed to generate direction! segment_id=%d", i);
-      }
+    for (size_t i = 0; i < segment_ids.size(); ++i) {
+      assignReboundDirections(a_star_paths[i], segment_ids[i], final_segment_ids[i]);
     }
 
     control_points_initialized_=true;
@@ -1012,110 +950,14 @@ namespace scan_planner
         }
       }
 
-      /*** Assign parameters to each segment ***/
-      for (size_t i = 0; i < segment_ids.size(); ++i)
-      {
-        if (i >= a_star_paths.size() || a_star_paths[i].size() < 2)
-        {
-          RCLCPP_WARN(rclcpp::get_logger("bspline_opt"),
-                      "Skip invalid A-star path while assigning rebound directions");
-          continue;
-        }
-
-        // step 1
-        for (int j = segment_ids[i].first; j <= segment_ids[i].second; ++j)
-          cps_.flag_temp[j] = false;
-
-        // step 2
-        int got_intersection_id = -1;
-        for (int j = segment_ids[i].first + 1; j < segment_ids[i].second; ++j)
-        {
-          Eigen::Vector3d ctrl_pts_law(cps_.points.col(j + 1) - cps_.points.col(j - 1)), intersection_point;
-          int Astar_id = a_star_paths[i].size() / 2, last_Astar_id; // Let "Astar_id = id_of_the_most_far_away_Astar_point" will be better, but it needs more computation
-          double val = (a_star_paths[i][Astar_id] - cps_.points.col(j)).dot(ctrl_pts_law), last_val = val;
-          while (Astar_id >= 0 && Astar_id < (int)a_star_paths[i].size())
-          {
-            last_Astar_id = Astar_id;
-
-            if (val >= 0)
-              --Astar_id;
-            else
-              ++Astar_id;
-
-            if (Astar_id < 0 || Astar_id >= (int)a_star_paths[i].size())
-              break;
-
-            val = (a_star_paths[i][Astar_id] - cps_.points.col(j)).dot(ctrl_pts_law);
-
-            // cout << val << endl;
-
-            if (val * last_val <= 0 && (abs(val) > 0 || abs(last_val) > 0)) // val = last_val = 0.0 is not allowed
-            {
-              const double denom = ctrl_pts_law.dot(a_star_paths[i][Astar_id] - a_star_paths[i][last_Astar_id]);
-              if (std::abs(denom) < 1e-8)
-                break;
-
-              intersection_point =
-                  a_star_paths[i][Astar_id] +
-                  ((a_star_paths[i][Astar_id] - a_star_paths[i][last_Astar_id]) *
-                   (ctrl_pts_law.dot(cps_.points.col(j) - a_star_paths[i][Astar_id]) / denom) // = t
-                  );
-
-              got_intersection_id = j;
-              break;
-            }
-          }
-
-          if (got_intersection_id >= 0)
-          {
-            cps_.flag_temp[j] = true;
-            double length = (intersection_point - cps_.points.col(j)).norm();
-            if (length > 1e-5)
-            {
-              for (double a = length; a >= 0.0; a -= grid_map_->getResolution())
-              {
-                Eigen::Vector3d sample_pt = (a / length) * intersection_point + (1 - a / length) * cps_.points.col(j);
-                double sample_yaw = estimateControlPointYaw(cps_.points, j);
-                bool occ = queryOccupancy(sample_pt, sample_yaw);
-
-                if (occ || a < grid_map_->getResolution())
-                {
-                  if (occ)
-                    a += grid_map_->getResolution();
-                  cps_.base_point[j].push_back((a / length) * intersection_point + (1 - a / length) * cps_.points.col(j));
-                  cps_.direction[j].push_back((intersection_point - cps_.points.col(j)).normalized());
-                  break;
-                }
-              }
-            }
-            else
-            {
-              got_intersection_id = -1;
-            }
-          }
-        }
-
-        //step 3
-        if (got_intersection_id >= 0)
-        {
-          for (int j = got_intersection_id + 1; j <= segment_ids[i].second; ++j)
-            if (!cps_.flag_temp[j])
-            {
-              cps_.base_point[j].push_back(cps_.base_point[j - 1].back());
-              cps_.direction[j].push_back(cps_.direction[j - 1].back());
-            }
-
-          for (int j = got_intersection_id - 1; j >= segment_ids[i].first; --j)
-            if (!cps_.flag_temp[j])
-            {
-              cps_.base_point[j].push_back(cps_.base_point[j + 1].back());
-              cps_.direction[j].push_back(cps_.direction[j + 1].back());
-            }
-        }
-        else
-          RCLCPP_WARN(rclcpp::get_logger("bspline_opt"), "Failed to generate rebound direction");
+      bool added_direction = false;
+      for (size_t i = 0; i < segment_ids.size(); ++i) {
+        if (assignReboundDirections(a_star_paths[i], segment_ids[i], segment_ids[i]))
+          added_direction = true;
       }
-
+      // With no new gradient, restarting L-BFGS would repeat the same solve.
+      // Let its current iteration finish; the final whole-curve check still runs.
+      if (!added_direction) return false;
       force_stop_type_ = STOP_FOR_REBOUND;
       return true;
     }
@@ -1147,13 +989,37 @@ namespace scan_planner
         [this]{return solveAllowed(solve_budget_);});
     else support_height_coupling_.reset();
 
-    bool flag_success = refine_optimize();
+    if (!refine_optimize() || !solveAllowed(solve_budget_)) return false;
 
-    // A failed refinement is not a candidate. In particular, callers may keep
-    // a previously checked curve in this output while trying optional retiming.
-    if (flag_success) optimal_points = cps_.points;
-
-    return flag_success;
+    // Refinement minimizes fitting error and can cut a corner of the retimed
+    // detour. Both its result and the input fit use the rebound heading model,
+    // support surface and full collision query. The caller still checks p/v/a
+    // after the final knot interval is chosen and validates the submitted curve.
+    const auto clear = [&](const Eigen::MatrixXd& controls) {
+      UniformBspline curve(controls, order_, ts);
+      if (!coupledCurveWithinSupport(curve, support_height_coupling_, solve_budget_)) {
+        last_failure_phase_ = "failed_optimization";
+        return false;
+      }
+      const auto collision = checkWholeSplineCollision(curve, grid_map_->getResolution(),
+          [this](const Eigen::Vector3d& position, double yaw) { return queryOccupancy(position, yaw); },
+          50000, heading_contract_);
+      if (!solveAllowed(solve_budget_)) return false;
+      if (collision.state == SplineCollisionState::Clear) return true;
+      last_failure_phase_ = collision.state == SplineCollisionState::Collision
+          ? (collision.occupancy == 2 ? "waiting_observed_space" : "failed_final_collision")
+          : "failed_curve_validation";
+      return false;
+    };
+    if (clear(cps_.points)) {
+      optimal_points = cps_.points;
+    } else {
+      if (!solveAllowed(solve_budget_) || cps_.points.isApprox(init_points, 0.) || !clear(init_points))
+        return false;
+      optimal_points = init_points;
+    }
+    last_failure_phase_.clear();
+    return true;
   }
 
   bool BsplineOptimizer::rebound_optimize()
@@ -1327,94 +1193,50 @@ namespace scan_planner
 
     memcpy(q, cps_.points.data() + 3 * start_id, variable_num_ * sizeof(q[0]));
 
-    double origin_lambda4 = lambda4_;
-    bool flag_safe = true;
-    int iter_count = 0;
-    do
+    lbfgs::lbfgs_parameter_t lbfgs_params;
+    lbfgs::lbfgs_load_default_parameters(&lbfgs_params);
+    lbfgs_params.mem_size = 16;
+    lbfgs_params.max_iterations = 200;
+    lbfgs_params.g_epsilon = 0.001;
+    lbfgs_params.corrected_cubic_bound =
+        grid_map_ && grid_map_->hasQuerySupportHeightProvider();
+
+    if (!solveAllowed(solve_budget_)) return false;
+    force_stop_type_=DONT_STOP;
+    int result = lbfgs::lbfgs_optimize(variable_num_, q, &final_cost, BsplineOptimizer::costFunctionRefine, NULL, BsplineOptimizer::earlyExit, this, &lbfgs_params);
+    if (!solveAllowed(solve_budget_)) return false;
+    // L-BFGS restores q on a failed line search; the evaluation callback may
+    // still have left cps_ at a rejected trial. Match the existing Rebound
+    // numerical recovery once, using the SAME absolute solve budget and the
+    // accepted iterate. A support-scoped solve already uses this correction.
+    if (result == lbfgs::LBFGSERR_ROUNDING_ERROR &&
+        !lbfgs_params.corrected_cubic_bound && force_stop_type_ == DONT_STOP)
     {
-      lbfgs::lbfgs_parameter_t lbfgs_params;
-      lbfgs::lbfgs_load_default_parameters(&lbfgs_params);
-      lbfgs_params.mem_size = 16;
-      lbfgs_params.max_iterations = 200;
-      lbfgs_params.g_epsilon = 0.001;
-      lbfgs_params.corrected_cubic_bound =
-          grid_map_ && grid_map_->hasQuerySupportHeightProvider();
-
-      if (!solveAllowed(solve_budget_)) return false;
-      force_stop_type_=DONT_STOP;
-      int result = lbfgs::lbfgs_optimize(variable_num_, q, &final_cost, BsplineOptimizer::costFunctionRefine, NULL, BsplineOptimizer::earlyExit, this, &lbfgs_params);
-      if (!solveAllowed(solve_budget_)) return false;
-      // L-BFGS restores q on a failed line search; the evaluation callback may
-      // still have left cps_ at a rejected trial. Match the existing Rebound
-      // numerical recovery once, using the SAME absolute solve budget and the
-      // accepted iterate. A support-scoped solve already uses this correction.
-      if (result == lbfgs::LBFGSERR_ROUNDING_ERROR &&
-          !lbfgs_params.corrected_cubic_bound && force_stop_type_ == DONT_STOP)
-      {
-        restoreOptimizationVariables(q, variable_num_);
-        lbfgs_params.corrected_cubic_bound = true;
-        result = lbfgs::lbfgs_optimize(variable_num_, q, &final_cost,
-            BsplineOptimizer::costFunctionRefine, NULL, BsplineOptimizer::earlyExit,
-            this, &lbfgs_params);
-        if (!solveAllowed(solve_budget_)) return false;
-      }
       restoreOptimizationVariables(q, variable_num_);
-      if (result == lbfgs::LBFGS_CONVERGENCE ||
-          result == lbfgs::LBFGSERR_MAXIMUMITERATION ||
-          result == lbfgs::LBFGS_ALREADY_MINIMIZED ||
-          result == lbfgs::LBFGS_STOP)
-      {
-        //pass
-      }
-      else
-      {
-        last_failure_phase_ = result == lbfgs::LBFGSERR_ROUNDING_ERROR ?
-            "failed_refine_linesearch_rounding" :
-            "failed_refine_optimizer_" + std::to_string(result);
-        RCLCPP_ERROR(rclcpp::get_logger("bspline_opt"),
-                     "Solver error while refining: return=%d, %s", result, lbfgs::lbfgs_strerror(result));
-        return false;
-      }
-
-      UniformBspline traj = UniformBspline(cps_.points, 3, bspline_interval_);
-      if(!coupledCurveWithinSupport(traj,support_height_coupling_,solve_budget_)) {
-        RCLCPP_WARN(rclcpp::get_logger("bspline_opt"),
-            "SupportHeightCoupling rejected refine candidate outside bound finite plane; keep incumbent");
-        last_failure_phase_="failed_optimization";return false;
-      }
-      double tm, tmp;
-      traj.getTimeSpan(tm, tmp);
-      double t_step = (tmp - tm) / ((traj.evaluateDeBoorT(tmp) - traj.evaluateDeBoorT(tm)).norm() / grid_map_->getResolution()); // Step size is defined as the maximum size that can passes through every grid.
-      for (double t = tm; t < tmp * 2 / 3; t += t_step)
-      {
-        Eigen::Vector3d pos = traj.evaluateDeBoorT(t);
-        Eigen::Vector3d pos_next = traj.evaluateDeBoorT(std::min(t + t_step, tmp));
-        if (queryOccupancy(pos, estimateSegmentYaw(pos, pos_next)))
-        {
-          // cout << "Refined traj hit_obs, t=" << t << " P=" << traj.evaluateDeBoorT(t).transpose() << endl;
-
-          Eigen::MatrixXd ref_pts(ref_pts_.size(), 3);
-          for (size_t i = 0; i < ref_pts_.size(); i++)
-          {
-            ref_pts.row(i) = ref_pts_[i].transpose();
-          }
-
-          flag_safe = false;
-          break;
-        }
-      }
-
-      if (!flag_safe)
-        lambda4_ *= 2;
-
-      iter_count++;
-    } while (!flag_safe && iter_count <= 0);
-
-    lambda4_ = origin_lambda4;
-
-    //cout << "iter_num_=" << iter_num_ << endl;
-
-    return flag_safe;
+      lbfgs_params.corrected_cubic_bound = true;
+      result = lbfgs::lbfgs_optimize(variable_num_, q, &final_cost,
+          BsplineOptimizer::costFunctionRefine, NULL, BsplineOptimizer::earlyExit,
+          this, &lbfgs_params);
+      if (!solveAllowed(solve_budget_)) return false;
+    }
+    restoreOptimizationVariables(q, variable_num_);
+    if (result == lbfgs::LBFGS_CONVERGENCE ||
+        result == lbfgs::LBFGSERR_MAXIMUMITERATION ||
+        result == lbfgs::LBFGS_ALREADY_MINIMIZED ||
+        result == lbfgs::LBFGS_STOP)
+    {
+      //pass
+    }
+    else
+    {
+      last_failure_phase_ = result == lbfgs::LBFGSERR_ROUNDING_ERROR ?
+          "failed_refine_linesearch_rounding" :
+          "failed_refine_optimizer_" + std::to_string(result);
+      RCLCPP_ERROR(rclcpp::get_logger("bspline_opt"),
+                   "Solver error while refining: return=%d, %s", result, lbfgs::lbfgs_strerror(result));
+      return false;
+    }
+    return true;
   }
 
   void BsplineOptimizer::combineCostRebound(const double *x, double *grad, double &f_combine, const int n)

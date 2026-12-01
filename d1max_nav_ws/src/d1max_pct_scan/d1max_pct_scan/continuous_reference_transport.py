@@ -50,7 +50,8 @@ class ContinuousReferenceTransport:
     def __init__(self, *, session_id, map_version_id, expected_hashes,
                  body_height_m, body_height_calibration_id, publish_staging,
                  freshness_s=.5, context_sequence=1, native_reference_path_z_offset=0.,
-                 reference_horizon_m=4., preview_only=False, execution_mode_policy='segment_modes'):
+                 reference_horizon_m=4., preview_only=False, execution_mode_policy='segment_modes',
+                 solver_horizon_m=None):
         if (set(expected_hashes) != {'source_map_sha256', 'tomogram_sha256', 'conditioning_sha256'}
                 or any(not isinstance(v, str) or len(v) != 64
                        or any(c not in '0123456789abcdef' for c in v) for v in expected_hashes.values())
@@ -59,13 +60,21 @@ class ContinuousReferenceTransport:
                 or type(native_reference_path_z_offset) not in (int, float)
                 or native_reference_path_z_offset != 0.
                 or type(reference_horizon_m) not in (int,float)
-                or not .5 <= reference_horizon_m <= 4.):
+                # Session prepare derives this window from the solver's own
+                # look-ahead + look-past margins + refresh lag, and keeps it
+                # inside the local map; 8 m only bounds a malformed value.
+                or not .5 <= reference_horizon_m <= 8.
+                # The window extends past the solver's own horizon over
+                # general terrain only (ContinuousReference.window).
+                or (solver_horizon_m is not None and (type(solver_horizon_m) not in (int,float)
+                    or not .5 <= solver_horizon_m <= reference_horizon_m))):
             raise ValueError('explicit_staging_provenance_and_transport_required')
         self.ingress = RouteIngress(session_id, map_version_id)
         self.expected_hashes = dict(expected_hashes)
         self.height, self.height_id, self.freshness = body_height_m, body_height_calibration_id, freshness_s
         self.publish = publish_staging
         self.reference_horizon_m = float(reference_horizon_m)
+        self.solver_horizon_m = None if solver_horizon_m is None else float(solver_horizon_m)
         if type(preview_only) is not bool:
             raise ValueError('explicit_preview_capability_required')
         self.preview_only=preview_only
@@ -424,7 +433,8 @@ class ContinuousReferenceTransport:
         from d1max_planning_interfaces.msg import ReferencePath
         from geometry_msgs.msg import PoseStamped
         window = staged.window(current_source_ns=current_source_ns, now_monotonic=now_monotonic,
-                               horizon_m=self.reference_horizon_m)
+                               horizon_m=self.reference_horizon_m,
+                               solver_horizon_m=self.solver_horizon_m)
         output = ReferencePath()
         self._metadata(output)
         output.anchor_id, output.anchor_revision = window.anchor_id, window.anchor_revision

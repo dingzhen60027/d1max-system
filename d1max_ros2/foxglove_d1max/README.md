@@ -159,7 +159,7 @@ SDK 中断而监控心跳仍到达时，超过 2.5 秒清空 Gauge 读数；整�
 - `publish_period_seconds`：静态点云重发周期，默认 10 秒；使用 transient-local 缓存和独立状态心跳。
 - `maps` 支持多个条目。只有经过实际配准的地图才可使用同一坐标系。
 
-当前配置为 `/home/dndx/d1max_nav_ws/maps/runs/20260825_235024/sc_pgo/optimized_map.pcd`，全部显示 **497,844 点**，未降采样、未覆盖源文件。9 月 4 日的 1,300,464 点多层图不订阅、不显示，原文件仍保留。
+当前配置为 `/home/dndx/d1max/nav_ws/maps/runs/20260825_235024/sc_pgo/optimized_map.pcd`，全部显示 **497,844 点**，未降采样、未覆盖源文件。9 月 4 日的 1,300,464 点多层图不订阅、不显示，原文件仍保留。
 单层候选的回环日志均为拒绝事件；文件名 optimized 不表示回环已经成功，也不表示地图已经具备导航能力。
 
 `scripts/restore-pcd-window.mjs` 只恢复被移除的左侧空窗口，使用原生导入/保存并备份当前布局；保留其余面板的全部配置、实时视角和精确分割比例，不重启 ROS 或调用机器人服务。
@@ -173,7 +173,7 @@ python3 scripts/pcd_map_publisher.py --inspect
 
 **单层地图定位已接入，跨楼层 / Nav2 行走未接入。** 在 Web `http://127.0.0.1:8766/#/2d/navigation` 连接、启动定位并提交初值。左侧显示 `/d1max/localization/map_cloud`、`scan_leveled`、`pose` 和 `trajectory`，显示系为 `d1max_loc_map`；不把旧 `d1max_floor1_map` 或实机显示树伪接成同一坐标系。右侧原始雷达 / 视频不变。停止后客户端可能保留旧画面，定位图标和 Web 新鲜度才代表当前有效性。
 
-上面的固定 PCD 配置是旧单层浏览发布器，文件仍保留；定位显示不再订阅它，也不随固定配置切图。定位读取 Web 选用版本的完整 `localization.pcd`，体素降采样只作用于内存匹配地图。算法参数在 `/home/dndx/d1max_nav_ws/src/d1max_localization/config/localization.yaml`；机身速度到前雷达仍是 CAD 近似，需实机标定，绿色定位图标不代表已验证可导航。
+上面的固定 PCD 配置是旧单层浏览发布器，文件仍保留；定位显示不再订阅它，也不随固定配置切图。定位读取 Web 选用版本的完整 `localization.pcd`，体素降采样只作用于内存匹配地图。算法参数在 `/home/dndx/d1max/nav_ws/src/d1max_localization/config/localization.yaml`；机身速度到前雷达仍是 CAD 近似，需实机标定，绿色定位图标不代表已验证可导航。
 
 SDK 监看桥只请求 `SetMcConfig(true,0,handler)`，在 `/d1max_sdk_bridge/velocity` 发布 `OnMcData` 与真实接收时刻。MC 未收到时明确显示缺失，绝不降级到 RobotState 或 OnSpeedData。当前 LIO 后端不积分 MC 速度；MC 不可用与 LIO 的 IMU／点云故障分别诊断。
 

@@ -1,8 +1,8 @@
 schema_version: 1
 name: SC-PGO 09-19 · 轨迹辅助地面提取
 source:
-  pcd: /home/dndx/d1max_nav_ws/maps/runs/20260919_125722_855277_central_imu_faster_lio_sc_pgo_zenoh/sc_pgo/optimized_map.pcd
-  poses: /home/dndx/d1max_nav_ws/maps/runs/20260919_125722_855277_central_imu_faster_lio_sc_pgo_zenoh/sc_pgo/optimized_poses.txt
+  pcd: /home/dndx/d1max/nav_ws/maps/runs/20260919_125722_855277_central_imu_faster_lio_sc_pgo_zenoh/sc_pgo/optimized_map.pcd
+  poses: /home/dndx/d1max/nav_ws/maps/runs/20260919_125722_855277_central_imu_faster_lio_sc_pgo_zenoh/sc_pgo/optimized_poses.txt
   expected_points: 1127596
 normals:
   radius_m: 0.35
@@ -21,4 +21,4 @@ cleanup:
   component_grid_m: 0.20
   minimum_component_cells: 20
 output:
-  directory: /home/dndx/d1max_nav_ws/maps/processed/sc_pgo_20260919_ground_20260921
+  directory: /home/dndx/d1max/nav_ws/maps/processed/sc_pgo_20260919_ground_20260921

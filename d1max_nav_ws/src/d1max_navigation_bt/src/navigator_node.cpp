@@ -115,6 +115,8 @@ struct Task {
   std::string phase{"accepted"};
   std::string reason;
   std::string finish_reason;
+  std::string public_result_outcome;
+  std::string public_action_status{"pending"};
   std::string retirement_error;
   std::string execution_retirement_error;
   std::string transport_fault;
@@ -930,7 +932,8 @@ public:
     task->finish_success = success;
     task->finish_reason = reason;
     task->paused = false;
-    task->phase = terminalPhase(success, task->cancellation_requested, false);
+    task->phase = terminalPhase(success,
+      task->cancellation_requested&&intentionalTaskCancellation(reason), false);
     task->reason = reason;
     logTaskEvent(*task,"task_finished",reason,{{"success",success}});
     if (!success) retire(task);
@@ -1313,10 +1316,9 @@ private:
     if(task.execution_retirement_error=="physical_stop_unconfirmed"&&(task.execution||task.follower)&&
        (!physicalRequired(task)||stopConfirmed(task))) {
       task.execution_retirement_error.clear();
-      if(task.public_terminal&&task.retirement_error.empty()) {
-        task.phase=terminalPhase(task.finish_success,task.cancellation_requested,false);
-        task.reason=task.finish_reason;
-      }
+      // Resolve the live retirement obligation so a new task can proceed.
+      // A result already delivered to Action clients/logs is immutable: late
+      // stopping cannot turn the old failed task into a canceled/successful one.
     }
   }
   bool softwareOperationsDone() {
@@ -1372,18 +1374,24 @@ private:
     }
     const bool quarantine = retirementExpired(task->retired, task->pending(),
       elapsed(task->retired_at), cancellation_timeout_);
-    const auto completion = publicCompletion(task->finished, task->pending(), quarantine,
+    const auto summary = publicResultSummary(task->finished, task->pending(), quarantine,
       !task->retirement_error.empty()||!task->execution_retirement_error.empty(), task->finish_success,
+      task->cancellation_requested&&intentionalTaskCancellation(task->finish_reason),
       task->action && task->action->is_canceling());
+    const auto completion = summary.action;
     if (completion == PublicCompletion::None) return;
-    task->phase = terminalPhase(task->finish_success, task->cancellation_requested,
-      quarantine || !task->retirement_error.empty()||!task->execution_retirement_error.empty());
+    task->public_result_outcome = summary.outcome;
+    task->public_action_status = task->action ? publicActionStatus(completion) : "none";
+    task->phase = summary.outcome;
     if (quarantine) task->reason = "previous_worker_cancellation_timeout";
     else if (!task->retirement_error.empty()) task->reason = task->retirement_error;
     else if (!task->execution_retirement_error.empty()) task->reason = task->execution_retirement_error;
     logTaskEvent(*task,"public_result",task->reason,
       {{"success",completion==PublicCompletion::Succeeded},
-       {"canceled",completion==PublicCompletion::Canceled},
+       {"canceled",summary.outcome=="canceled"},
+       {"outcome",summary.outcome},
+       {"action_status",task->public_action_status},
+       {"action_canceled",completion==PublicCompletion::Canceled},
        {"software_retired",!task->pending()&&task->retirement_error.empty()&&authorityRetired(*task)},
        {"physical_stop_required",physicalRequired(*task)},
        {"measured_stop_confirmed",stopConfirmed(*task)}});
@@ -1769,6 +1777,8 @@ private:
       out["phase"] = current_->retired && current_->pending() ? "retiring_task" :
         (current_->paused ? "paused" : current_->phase);
       out["worker_reason"] = current_->reason;
+      out["result_outcome"] = current_->public_result_outcome;
+      out["result_action_status"] = current_->public_action_status;
       out["route_id"] = current_->route.route_id;
       out["route_hash"] = current_->route.snapshot.route_hash;
       out["execution_eligible"] = current_->route.snapshot.execution_eligible;

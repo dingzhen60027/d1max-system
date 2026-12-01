@@ -6,7 +6,7 @@ from pathlib import Path
 root=Path(__file__).resolve().parents[2]
 out=root/'data/traversability/sc_pgo_20260919_ground_20260921'
 parser=argparse.ArgumentParser();parser.add_argument('--smooth',action='store_true');args=parser.parse_args()
-base=Path('/home/dndx/d1max_nav_ws/maps/processed/sc_pgo_20260919_ground_20260921')
+base=Path('/home/dndx/d1max/nav_ws/maps/processed/sc_pgo_20260919_ground_20260921')
 source=base/('global_path_smooth' if args.smooth else 'global_path_reachable')
 plan=json.loads((source/'path_report.json').read_text());assert plan['success'] and not plan['robot_commands_sent']
 for name in ['planned_path.bin','path.csv','path_report.json','planner.yaml']:

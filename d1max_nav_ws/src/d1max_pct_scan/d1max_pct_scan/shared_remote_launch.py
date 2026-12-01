@@ -27,7 +27,7 @@ def command(session, *, environment=None):
         binary=Path(env['D1MAX_RELEASE'])/'remote/bin/d1max_remote_gui'
         if binary.is_file() and os.access(binary,os.X_OK):
             return [str(binary.resolve()),'--shared']
-    root=Path(env.get('D1MAX_REMOTE_ROOT',str(Path.home()/'d1max_sdk_remote')))
+    root=Path(env.get('D1MAX_REMOTE_ROOT',str(Path.home()/'d1max/sdk_remote')))
     entry=root/'gui.sh'
     if not entry.is_file() or not os.access(entry,os.X_OK):
         return None

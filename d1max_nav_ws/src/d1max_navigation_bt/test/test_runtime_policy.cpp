@@ -433,6 +433,77 @@ TEST(PublicAction, SuccessCannotPrecedeWorkerResult) {
   EXPECT_EQ(publicCompletion(true, false, false, false, true, false), PublicCompletion::Succeeded);
 }
 
+TEST(PublicAction, ServerManualTakeoverIsTaskCancelWithoutIllegalRosCanceledTransition) {
+  // There is no client CancelGoal; the handle is still EXECUTING. Keep its
+  // legal ABORTED transition while reporting the operator-canceled task.
+  const auto result=publicResultSummary(true,false,false,false,false,true,false);
+  EXPECT_EQ(result.action,PublicCompletion::Aborted);
+  EXPECT_EQ(result.outcome,"canceled");
+  EXPECT_STREQ(publicActionStatus(result.action),"aborted");
+  const auto pending=publicResultSummary(true,true,false,false,false,true,false);
+  EXPECT_EQ(pending.action,PublicCompletion::None);
+  EXPECT_TRUE(pending.outcome.empty());
+}
+
+TEST(PublicAction, ClientCancelAndServerPreemptionHaveSameTaskButDistinctTransportResults) {
+  const auto client=publicResultSummary(true,false,false,false,false,true,true);
+  const auto server=publicResultSummary(true,false,false,false,false,true,false);
+  EXPECT_EQ(client.outcome,server.outcome);
+  EXPECT_EQ(client.action,PublicCompletion::Canceled);
+  EXPECT_STREQ(publicActionStatus(client.action),"canceled");
+  EXPECT_EQ(server.action,PublicCompletion::Aborted);
+  // A client cancel accepted while final work retires still ends CANCELED,
+  // even if the internal arrival event preceded the delayed public result.
+  const auto arriving=publicResultSummary(true,false,false,false,true,false,true);
+  EXPECT_EQ(arriving.action,PublicCompletion::Canceled);
+  EXPECT_EQ(arriving.outcome,"canceled");
+}
+
+TEST(PublicAction, RetirementFaultIsNotMaskedByIntentionalTakeoverOrRosCancel) {
+  for(bool canceling:{false,true}) {
+    const auto worker=publicResultSummary(true,false,false,true,false,true,canceling);
+    EXPECT_EQ(worker.action,PublicCompletion::Aborted);
+    EXPECT_EQ(worker.outcome,"failed");
+    const auto expired=publicResultSummary(true,true,true,false,false,true,canceling);
+    EXPECT_EQ(expired.action,PublicCompletion::Aborted);
+    EXPECT_EQ(expired.outcome,"failed");
+  }
+}
+
+TEST(PublicAction, OldCancellationDoesNotBecomeOutcomeOfReplacementOrRealFailure) {
+  const auto old=publicResultSummary(true,false,false,false,false,true,false);
+  EXPECT_EQ(old.outcome,"canceled");
+  const auto next=publicResultSummary(false,false,false,false,false,false,false);
+  EXPECT_EQ(next.action,PublicCompletion::None);EXPECT_TRUE(next.outcome.empty());
+  const auto failed=publicResultSummary(true,false,false,false,false,false,false);
+  EXPECT_EQ(failed.outcome,"failed");EXPECT_EQ(failed.action,PublicCompletion::Aborted);
+  const auto arrived=publicResultSummary(true,false,false,false,true,false,false);
+  EXPECT_EQ(arrived.outcome,"succeeded");EXPECT_EQ(arrived.action,PublicCompletion::Succeeded);
+}
+
+TEST(PublicAction, HaltingFaultedWorkIsNotAnIntentionalCancellation) {
+  for(const auto* reason:{"bt_exception:boom","dependency_fault","localization_reset",
+       "hard_localization_lost","lifecycle_error","data_fault","sdk_manual_takeover_failed",
+       "validated_initial_pose_requested:"}) {
+    EXPECT_FALSE(intentionalTaskCancellation(reason))<<reason;
+    // engine.cancel used the same retirement path and set requested=true;
+    // public classification is still a failure, never a false manual cancel.
+    const auto result=publicResultSummary(true,false,false,false,false,
+      intentionalTaskCancellation(reason),false);
+    EXPECT_EQ(result.outcome,"failed")<<reason;
+    EXPECT_EQ(result.action,PublicCompletion::Aborted);
+  }
+  for(const auto* reason:{"sdk_manual_takeover","user_cancelled","action_cancelled",
+       "superseded_by_new_task","sdk_software_emergency_stop","navigator_shutdown",
+       "owned_supervisor_shutdown","lifecycle_transition_requested","lifecycle_deactivated",
+       "lifecycle_shutdown","validated_initial_pose_requested:request-123"}) {
+    EXPECT_TRUE(intentionalTaskCancellation(reason))<<reason;
+    const auto result=publicResultSummary(true,false,false,false,false,
+      intentionalTaskCancellation(reason),false);
+    EXPECT_EQ(result.outcome,"canceled")<<reason;
+  }
+}
+
 TEST(Diagnostics, RunningActionsExposeActualFeedbackAndTerminalReasonIsExact) {
   EXPECT_EQ(operationExplanation(true, "not_requested", "waiting_local_map", "following"),
     "waiting_local_map");

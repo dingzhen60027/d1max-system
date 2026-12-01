@@ -72,6 +72,7 @@ public:
   std::chrono::steady_clock::time_point last_execution_debug_publish_{};
   std::optional<std::pair<ew::ExecutionVersion,std::int64_t>> last_visualized_committed_;
   double odom_timeout_=.4;
+  bool local_follower_=false;
   explicit SCANReplanFSM(PassiveNode* n):node_(n),visualization_(std::make_shared<PlanningVisualization>(n)){}
   std_msgs::msg::Header localPlanDebugHeader(){std_msgs::msg::Header h;h.frame_id="odom";h.stamp=node_->now();return h;}
   bool publishExecutionLedgerDebug();
@@ -104,6 +105,7 @@ int main() {
   for(int i=0;i<controls.cols();++i){geometry_msgs::msg::Point p;p.x=controls(0,i);p.y=controls(1,i);p.z=controls(2,i);v.spline.trajectory.pos_pts.push_back(p);}
   for(int i=0;i<knots.size();++i)v.spline.trajectory.knots.push_back(knots[i]);
   v.debug=ew::LocalPlanDebug();v.proof=ew::TrajectoryValidation();v.proof->valid=true;
+  v.proof->version=executionVersion(v.spline);v.proof->trajectory_id=v.spline.trajectory.traj_id;
   v.proof->valid_until=rclcpp::Time(100200000000LL);v.proof->body_source_stamp=node.now();
   f.execution_validator_->view=v;
   expect(f.publishExecutionLedgerDebug(),"first_committed_status_publishes");
@@ -124,7 +126,8 @@ int main() {
   f.execution_validator_->view->proof->valid=true;f.publishExecutionLedgerDebug();
   expect(f.local_plan_debug_pub_->messages.size()==4&&f.visualization_->optimal_list_pub->messages.size()==2,
     "same_curve_positive_return_does_not_reconstruct_curve_or_renew_its_geometry");
-  f.execution_validator_->view->spline.trajectory.traj_id=2;f.publishExecutionLedgerDebug();
+  f.execution_validator_->view->spline.trajectory.traj_id=2;
+  f.execution_validator_->view->proof->trajectory_id=2;f.publishExecutionLedgerDebug();
   expect(f.visualization_->optimal_list_pub->messages.size()==4,
     "new_actual_committed_curve_identity_updates_same_stable_marker_ids");
   f.execution_validator_->view.reset();f.publishExecutionLedgerDebug();f.publishExecutionLedgerDebug();
@@ -132,6 +135,11 @@ int main() {
   expect(cleared.size()==6&&cleared[4].action==visualization_msgs::msg::Marker::DELETE&&
     cleared[5].action==visualization_msgs::msg::Marker::DELETE,
     "retirement_clears_local_curve_once_and_does_not_clear_fixed_global_route");
+  SCANReplanFSM follower(&node);follower.local_follower_=true;
+  v.proof->valid_until={};v.proof->check_end=node.now();follower.execution_validator_->view=v;
+  expect(follower.publishExecutionLedgerDebug()&&follower.local_plan_debug_pub_->messages.size()==1&&
+    follower.local_plan_debug_pub_->messages.back().valid,
+    "follower_displays_curve_with_native_check_end_and_matching_identity");
   std::cout<<"checks="<<checks<<" failures="<<failures<<"\n";return failures?1:0;
 }
 '''

@@ -17,5 +17,5 @@ test('monitor owns router before subscribers, rejects both occupied ports and lo
  assert.match(start,/for port in \(8769,7448\)/);
  assert(start.indexOf('ros2 run rmw_zenoh_cpp rmw_zenohd')<start.indexOf('scripts/start_sdk_monitor.sh'));
  assert.match(start,/wait -n/);
- assert.match(readFileSync('scripts/start_monitor_bridge.sh','utf8'),/source \/home\/dndx\/d1max_nav_ws\/install\/setup.bash/);
+ assert.match(readFileSync('scripts/start_monitor_bridge.sh','utf8'),/source \/home\/dndx\/d1max\/nav_ws\/install\/setup.bash/);
 });

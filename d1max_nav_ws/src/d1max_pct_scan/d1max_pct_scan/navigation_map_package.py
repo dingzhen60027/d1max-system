@@ -395,7 +395,7 @@ def _parametric_geometry_dependencies(directory, grid, model, model_hash, checke
     return before
 
 
-def validate_package(map_directory, *, purpose='planning_only'):
+def validate_package(map_directory, *, purpose='planning_only', reference_support=False):
     """Return audited artifacts plus a complete, hash-bound runtime copy list.
 
     ``dependency_files`` maps absolute actual paths to SHA256. It deliberately
@@ -547,7 +547,8 @@ def validate_package(map_directory, *, purpose='planning_only'):
     if lineage is not None:
         _, lineage_path, lineage_sha256 = lineage
         checked(lineage_path, lineage_sha256)
-    SourceRouteBuilder.from_artifacts(manifest_path, tomogram, bridge)
+    builder = SourceRouteBuilder.from_artifacts(manifest_path, tomogram, bridge,
+        reference_support=reference_support)
     if settings.get('compiled_stair_connector') is not None:
         from d1max_pct_planner.compiled_stair_connector import load_compiled_stair_connector
         connector_file = _path(settings['compiled_stair_connector']['file'])
@@ -557,7 +558,8 @@ def validate_package(map_directory, *, purpose='planning_only'):
         for path, expected in compiled['dependency_files'].items():
             checked(path, expected)
         _compiled_stair_origin_dependency(directory, compiled, checked)
-    return dict(manifest=manifest, manifest_path=manifest_path,bridge=bridge, tomogram=tomogram, route=settings,
+    return dict(**({'source_support': builder.support} if reference_support else {}),
+        manifest=manifest, manifest_path=manifest_path,bridge=bridge, tomogram=tomogram, route=settings,
         tomogram_path=tomogram_path, dependency_files=dependencies,
         structured_stair_source_points=structured_source_points,
         stair_model=stair_model, stair_model_sha256=stair_model_hash,

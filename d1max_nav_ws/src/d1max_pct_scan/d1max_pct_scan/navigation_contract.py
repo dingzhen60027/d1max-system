@@ -157,8 +157,13 @@ def mainline_coordinate_contract(localization, session, parameters, planning_man
         map_expected={'geometry_operation':'source_identity','xyz_modified':False,
                       'frame_id':frames['map_frame'],'source_path':session['map_pcd']}
     for key, value in map_expected.items():
-        equal(manifest.get(key), value, 'planning_manifest.' + key)
-    source_sha = session['input_hashes'][session['map_pcd']]
+        actual = manifest.get(key)
+        if key == 'source_path':
+            # Historical map manifests retain their acquisition paths. A
+            # compatibility symlink names the same file, not another map.
+            actual, value = str(Path(actual).resolve()), str(Path(value).resolve())
+        equal(actual, value, 'planning_manifest.' + key)
+    source_sha = session['input_hashes'][str(Path(session['map_pcd']).resolve())]
     equal(manifest.get('source_sha256'), source_sha, 'planning_manifest.source_sha256')
     equal(reference.get('expected_source_map_sha256'), source_sha, 'reference.source_map')
     equal(bt.get('initial_localization_map_sha256'), source_sha, 'bt.source_map')

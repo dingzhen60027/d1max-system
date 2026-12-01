@@ -14,7 +14,7 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 from .source_identity import SourceIdentityBridge
-from .source_route import SourceRouteBuilder, digest_file
+from .source_route import digest_file
 
 
 class ConditionedReferenceSupport:
@@ -31,6 +31,8 @@ class ConditionedReferenceSupport:
         # An explicit planning model is not a row in any observed-point tree,
         # not contact qualification, and not raw original-riser evidence.
         self.stair_model, self.stair_model_sha256 = stair_model, stair_model_sha256
+        self.stair_collision_obstacles, self.stair_collision_hash = (
+            source_support.stair_collision_geometry or (stair_model.obstacles if stair_model else [], stair_model_sha256))
         self.points, self.xy_trees = {}, {}
         for label, tree in source_support.trees.items():
             # These are copies of literal source PCD rows selected by the
@@ -127,11 +129,10 @@ def load_reference_support(manifest_path, *, expected_source_map_sha256,
         if digest_file(path) != expected_conditioning_sha256:
             raise ValueError('reference_support_conditioning_identity_mismatch')
         from .navigation_map_package import validate_package
-        package = validate_package(path.parent, purpose='planning_only')
+        package = validate_package(path.parent, purpose='planning_only', reference_support=True)
         if package['tomogram'].sha256 != expected_tomogram_sha256:
             raise ValueError('reference_support_tomogram_identity_mismatch')
-        builder = SourceRouteBuilder.from_artifacts(path, package['tomogram'], package['bridge'])
-        result = ConditionedReferenceSupport(package['manifest'], builder.support, package['tomogram'],
+        result = ConditionedReferenceSupport(package['manifest'], package['source_support'], package['tomogram'],
             structured_source_points=package.get('structured_stair_source_points'),
             stair_model=package.get('stair_model'), stair_model_sha256=package.get('stair_model_sha256', ''))
     if result.manifest['source_sha256'] != expected_source_map_sha256:
@@ -188,11 +189,13 @@ def parametric_stair_packet(provider, *, source_hash, segment, contexts, inverse
     obstacles = [StairBoundaryModel(structure_id=box['structure_id'],
         pose=pose(box['pose']['position'], box['pose']['orientation_xyzw']),
         half_extents=Vector3(x=float(box['half_extents_xyz'][0]), y=float(box['half_extents_xyz'][1]),
-                            z=float(box['half_extents_xyz'][2]))) for box in model.obstacles]
+                            z=float(box['half_extents_xyz'][2]))) for box in provider.stair_collision_obstacles]
     identity = dict(model_sha256=provider.stair_model_sha256, surfaces=source_geometry,
-                    obstacles=[b['structure_id'] for b in model.obstacles],
+                    obstacles=[b['structure_id'] for b in provider.stair_collision_obstacles],
                     model_points_are_observations=False)
-    return provider.stair_model_sha256, surfaces, obstacles, identity
+    if provider.stair_collision_hash != provider.stair_model_sha256:
+        identity['collision_geometry_sha256'] = provider.stair_collision_hash
+    return provider.stair_collision_hash, surfaces, obstacles, identity
 
 
 def nearby_source_returns(provider, center, radius, floor_id):

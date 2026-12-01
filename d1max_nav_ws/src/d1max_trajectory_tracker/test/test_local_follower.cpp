@@ -127,6 +127,55 @@ void stageExchange(LocalFollower& f) {
  const auto commit=f.exchangeCommit(100.,10.);ASSERT_TRUE(commit);ASSERT_EQ(commit->disposition,"committed");
  ack=*commit;ack.accepted=true;ASSERT_TRUE(f.commitResult(ack,100.,10.));
 }
+wire::TrajectoryValidation prefixProof(double now=100.05,unsigned seq=2,double end=3.) {
+ auto p=proof(ver(),1,now,seq);p.whole_curve=false;p.remaining_curve=true;
+ p.checked_to_time=end;p.reverse_margin_m=.15;p.reason="occupied_ahead_replanning";return p;
+}
+TEST(LocalFollowerCollisionPrefix, DistantConflictRetainsCurrentOutputAndClearVerdictRestoresRange) {
+ auto c=cfg();c.align_then_forward=true;c.max_jerk=.7;LocalFollower f(c,"isolated_mock",{},false);
+ stageExchange(f);ASSERT_TRUE(f.lease(lease(),100.));f.geometryPermit(100.);
+ f.controller().recordAppliedOutput(.25,0.,0.,100.,10.);
+ auto p=prefixProof();ASSERT_TRUE(f.validation(p));
+ ASSERT_TRUE(f.body(body(100.05,.0125),100.05,10.05));f.geometryPermit(100.05);
+ const auto d=f.step(100.05,10.05);EXPECT_FALSE(d.hold);EXPECT_GT(d.velocity.linear.x,.24);
+ EXPECT_TRUE(f.controller().hasCollisionPrefix());EXPECT_EQ(f.controller().collisionPrefixEndTime(),3.);
+ EXPECT_TRUE(f.validationDiagnostic(100.05).failure.empty());EXPECT_TRUE(f.status(100.05).ready);
+ auto recovered=proof(ver(),1,100.10,3);ASSERT_TRUE(f.validation(recovered));
+ EXPECT_FALSE(f.validation(p)); // An old restricted result cannot replace the recovery.
+ ASSERT_TRUE(f.body(body(100.10,.025),100.10,10.10));f.geometryPermit(100.10);
+ const auto resumed=f.step(100.10,10.10);EXPECT_FALSE(resumed.hold);EXPECT_GT(resumed.velocity.linear.x,.24);
+ EXPECT_FALSE(f.controller().hasCollisionPrefix());EXPECT_EQ(f.controller().trajectoryId(),1);
+}
+TEST(LocalFollowerCollisionPrefix, CannotAdmitCandidateOrForgePartialState) {
+ for(int variant=0;variant<4;++variant) {
+  LocalFollower f(cfg(),"isolated_mock",{},false);stageExchange(f);
+  auto p=prefixProof();
+  if(variant==0)p.reason="official_inflated_geometry";
+  if(variant==1)p.whole_curve=true;
+  if(variant==2)p.checked_to_time=p.curve_duration;
+  if(variant==3)p.valid_start_time=p.checked_to_time+.1;
+  ASSERT_TRUE(f.validation(p));EXPECT_FALSE(f.status(100.05).ready)<<variant;
+ }
+ LocalFollower candidate(cfg(),"isolated_mock",{},false);
+ ASSERT_TRUE(candidate.body(body(),100.,10.));ASSERT_TRUE(candidate.proposal(proposal(),100.));
+ ASSERT_TRUE(candidate.support(support()));ASSERT_TRUE(candidate.candidate(tag()));
+ ASSERT_TRUE(candidate.validation(prefixProof(100.,1)));
+ EXPECT_FALSE(candidate.tryCommit(100.,10.));EXPECT_FALSE(candidate.controller().hasInstalledGeometry());
+}
+TEST(LocalFollowerCollisionPrefix, PrefixIsNotArrivalAndNearCollisionOrCancelStillStops) {
+ auto c=cfg();c.align_then_forward=true;LocalFollower f(c,"isolated_mock",{},false);
+ auto goal=proposal();goal.goal_position.x=0.;stage(f,goal);
+ ASSERT_TRUE(f.lease(lease(),100.));f.geometryPermit(100.);
+ ASSERT_TRUE(f.validation(prefixProof(100.,2)));
+ EXPECT_FALSE(f.status(100.).at_goal);EXPECT_FALSE(f.status(100.).request_stop);
+ auto blocked=prefixProof(100.05,3);blocked.valid=false;blocked.reason="occupied";
+ ASSERT_TRUE(f.validation(blocked));ASSERT_TRUE(f.body(body(100.05,.01),100.05,10.05));
+ f.geometryPermit(100.05);const auto stopped=f.step(100.05,10.05);
+ EXPECT_TRUE(stopped.hold);EXPECT_EQ(stopped.velocity.linear.x,0.);
+ auto revoked=lease(100.1,2);revoked.allowed=false;revoked.revoked=true;
+ ASSERT_TRUE(f.lease(revoked,100.1));ASSERT_TRUE(f.validation(proof(ver(),1,100.1,4))==false);
+ EXPECT_TRUE(f.step(100.1,10.1).hold);EXPECT_TRUE(f.status(100.1).software_retired);
+}
 TEST(LocalFollowerNoticeDelivery, CommittedAuthorizedCurveKeepsFreshDemandsWhilePositiveNoticeIsDelayed) {
  auto config=cfg();config.max_jerk=1.4;LocalFollower f(config,"isolated_mock",{},false);
  stageExchange(f);ASSERT_TRUE(f.lease(lease(),100.));f.geometryPermit(100.);f.step(100.,10.);

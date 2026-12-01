@@ -54,6 +54,27 @@ inline bool sameExecutionTask(const ew::ExecutionVersion& a,const ew::ExecutionV
   return a.session_id==b.session_id&&a.task_id==b.task_id&&a.route_id==b.route_id&&a.route_hash==b.route_hash&&
     a.map_version_id==b.map_version_id&&a.localization_epoch==b.localization_epoch&&a.localization_seed_id==b.localization_seed_id;
 }
+// A completed native sweep may establish only a connected, finite prefix of
+// an incumbent. This is neither a new candidate certificate nor permission to
+// traverse the blocked suffix. Keep the wire layout unchanged; older readers
+// reject this shorter remaining domain rather than silently using its tail.
+inline bool executableCollisionPrefix(const ew::TrajectoryValidation& p) {
+  return p.valid&&!p.whole_curve&&p.remaining_curve&&p.reason=="occupied_ahead_replanning"&&
+    std::isfinite(p.checked_from_time)&&std::isfinite(p.valid_start_time)&&
+    std::isfinite(p.checked_to_time)&&std::isfinite(p.curve_duration)&&
+    p.checked_from_time>=0.&&p.checked_from_time<=p.valid_start_time&&
+    p.valid_start_time<p.checked_to_time&&p.checked_to_time<p.curve_duration;
+}
+// Facts from the same completed SCAN curve check. They choose a planning
+// recovery only: no extra map query, command proof or motion authorization.
+struct CommittedCollisionContext {
+  CurveCheckPhase phase{CurveCheckPhase::None};
+  bool actual_body_checked{false},actual_body_clear{false};
+  bool native_completed{false};
+  bool requestsEntryRecovery()const {
+    return phase==CurveCheckPhase::Entry&&actual_body_checked&&actual_body_clear;
+  }
+};
 // Official geometry and actual commands share the selected native SCAN policy.
 // Only an explicitly strict reader needs per-cell observed-FREE expiry.
 // Unknown policy names fail closed; the constructor rejects them as well.
@@ -364,6 +385,9 @@ public:
        !preview_geometry->origin.policy.valid()||!preview_geometry->projection.connected()||
        preview_geometry->origin.solve_body.frame!=frame_))
       throw std::invalid_argument("preview candidate geometry cannot be motion admission");
+    // Prepare once outside the ledger: command forwarding only performs two
+    // bounded lookups, never spline sampling while holding the control lock.
+    const auto horizontal_arc=local_follower_?HorizontalArc::build(spline.trajectory):nullptr;
     {
       std::lock_guard<std::mutex> l(mutex_);
       if(!referenceTaskOpenLocked(proposal.version))return;
@@ -372,6 +396,7 @@ public:
       Job incoming{spline,proposal.version,proposal.proposal_id,{},spline.valid_start_time,
         proposal.has_goal_yaw,proposal.goal_yaw,{proposal.goal_position.x,proposal.goal_position.y,proposal.goal_position.z},{},{},{},{},false,{},{},{},0.,0.,{}, {}};
       incoming.heading=frozen_heading;
+      incoming.horizontal_arc=horizontal_arc;
       incoming.goal_yaw_tolerance=proposal.goal_yaw_tolerance_rad;
       if(local_follower_&&spline.splice.enabled&&(!active_||
           spline.splice.incumbent_version!=active_->version||
@@ -513,7 +538,8 @@ public:
     // selector still checks that CURRENT geometry exceeds the connector bound.
     if(p&&p->valid&&p->holding&&ns(p->header.stamp)>0&&ns(p->header.stamp)<=body.source_ns&&
        now-ns(p->header.stamp)<=400000000LL&&
-       (p->reason=="local_segment_finished_waiting_replan"||p->reason=="braking_envelope_reentry_required"))return true;
+       (p->reason=="local_segment_finished_waiting_replan"||p->reason=="braking_envelope_reentry_required"||
+        p->reason=="collision_prefix_waiting_replan"))return true;
     const auto& proof=active_->proof;
     return proof&&!proof->valid&&proof->version==active_->version&&
       proof->trajectory_id==active_->spline.trajectory.traj_id&&proof->proposal_id==active_->proposal&&
@@ -538,7 +564,7 @@ public:
     // Arrival cannot shut down the only same-task reseed while this actual
     // sample is outside the committed curve's certified connector domain.
     const auto& proof=active_->proof;
-    if(!proof||!proof->valid||proof->version!=active_->version||
+    if(!proof||!proof->valid||executableCollisionPrefix(*proof)||proof->version!=active_->version||
        proof->trajectory_id!=active_->spline.trajectory.traj_id||proof->proposal_id!=active_->proposal||
        proof->frame_id!=frame_||proof->transport_mode!=mode_||proof->collision_policy!=geometry_policy_||
        ns(proof->body_source_stamp)<=0||ns(proof->body_source_stamp)>body.source_ns||
@@ -607,9 +633,12 @@ public:
   // echo here creates a cycle: negative curve proof -> hold -> no blocked
   // demand -> no obstacle-triggered replan. This is only a bounded planning
   // event; the original negative proof remains the execution verdict.
-  std::optional<ew::TrajectoryValidation> consumeCommittedCollisionAt(std::int64_t now) {
+  std::optional<ew::TrajectoryValidation> consumeCommittedCollisionAt(std::int64_t now,
+      CommittedCollisionContext* context=nullptr) {
+    if(context)*context={};
     std::lock_guard<std::mutex> l(mutex_);
     auto event=std::move(committed_collision_);committed_collision_.reset();
+    const auto collision_context=committed_collision_context_;committed_collision_context_={};
     // Source expiry cannot retract an already observed obstacle. Consume that
     // original bounded event once, without using it as execution authority.
     const bool expiry_follows_obstacle=event&&active_&&active_->proof&&
@@ -630,7 +659,20 @@ public:
        !committedCollisionMatchesLocked(*event)||ns(event->check_end)<=0||
        ns(event->check_end)>now||!curveVerdictCurrent(*event,now))return {};
     last_committed_collision_=std::make_pair(event->version,event->trajectory_id);
+    if(collision_context.requestsEntryRecovery())last_committed_entry_recovery_=last_committed_collision_;
+    if(context)*context=collision_context;
     return event;
+  }
+  // Strategy ownership, not another collision/command gate. A transient
+  // candidate/source/worker miss does not erase a completed actual-entry
+  // observation. Only the next completed native geometry result for this
+  // incumbent, a different active curve or explicit retirement ends it.
+  bool committedEntryRecoveryCurrent(const ew::ExecutionVersion& version,std::int64_t curve)const {
+    std::lock_guard<std::mutex> l(mutex_);
+    return !task_closed_&&active_&&active_->version==version&&
+      active_->spline.trajectory.traj_id==curve&&completed_collision_owner_&&
+      *completed_collision_owner_==std::make_pair(version,curve)&&
+      completed_collision_context_.requestsEntryRecovery();
   }
   // A real entry failure requests a new solve, not different collision policy
   // or permission. One latest event is retained; a curve is reseeded at most
@@ -719,9 +761,18 @@ public:
     // endpoint, a connection-negative is part of finishing that endpoint, not
     // an ordinary mid-curve deviation. Repeated polls must not request both.
     const auto& terminal_progress=active_->progress;
+    // A finite collision prefix can finish before the immutable local curve.
+    // Its first obstacle edge may already have been consumed by a failed
+    // attempt while the body was still moving. Reaching this clear boundary
+    // is a new measured seed, not goal arrival or another collision policy.
+    // Do not re-seed from a delayed holding report after a full clear result
+    // has already restored the incumbent's complete execution domain.
+    const bool prefix_finished=terminal_progress&&
+      terminal_progress->reason=="collision_prefix_waiting_replan"&&
+      active_->proof&&executableCollisionPrefix(*active_->proof);
     if(terminal_progress&&terminal_progress->valid&&terminal_progress->holding&&
        (terminal_progress->reason=="local_segment_finished_waiting_replan"||
-        terminal_progress->reason=="braking_envelope_reentry_required")&&
+        terminal_progress->reason=="braking_envelope_reentry_required"||prefix_finished)&&
        ns(terminal_progress->header.stamp)<=now+20000000LL&&
        now-ns(terminal_progress->header.stamp)<=400000000LL) {
       if(last_terminal_reseed_&&last_terminal_reseed_->first==active_->version&&
@@ -729,8 +780,10 @@ public:
       last_terminal_reseed_=std::make_pair(active_->version,active_->spline.trajectory.traj_id);
       return FormalReseedRequest{active_->version,active_->spline.trajectory.traj_id,
         terminal_progress->header.stamp,
-        terminal_progress->reason=="braking_envelope_reentry_required"?
-          "measured_tracking_braking_boundary_unreachable":"measured_local_horizon_finished",true};
+        prefix_finished?"measured_collision_prefix_finished":
+          terminal_progress->reason=="braking_envelope_reentry_required"?
+            "measured_tracking_braking_boundary_unreachable":"measured_local_horizon_finished",
+        true,prefix_finished};
     }
     // Native can discover a lost measured connection BEFORE the follower's
     // next progress update. That negative verdict makes the follower hold, so
@@ -821,7 +874,8 @@ public:
        active_->version.context_sequence!=expected.context_sequence||
        active_->version.map_geometry_revision!=expected.map_geometry_revision)
       return result(false,"pending_splice_identity_changed");
-    if(committed_collision_||blocked_entry_||entry_reseed_||!latest_permit_||latest_permit_->revoked||
+    if((committed_collision_&&!executableCollisionPrefix(*committed_collision_))||
+       blocked_entry_||entry_reseed_||!latest_permit_||latest_permit_->revoked||
        latest_permit_->version!=active_->version||
        latest_permit_->trajectory_id!=active_->spline.trajectory.traj_id)
       return result(false,"pending_splice_incumbent_changed");
@@ -856,6 +910,9 @@ public:
         (pending?(p.whole_curve&&!p.remaining_curve&&p.splice==splice):(p.whole_curve||p.remaining_curve));
     };
     if(!usable(*active_,false))return result(false,"pending_splice_incumbent_proof_unavailable");
+    if(executableCollisionPrefix(*active_->proof)&&
+       splice.splice_curve_time>active_->proof->checked_to_time)
+      return result(false,"pending_splice_beyond_clear_prefix");
     if(c.proof)return result(usable(c,true),usable(c,true)?
       "pending_splice_waiting_measured_entry":"pending_splice_proof_unavailable");
     // In the formal manager this is updateTrajInfo(candidate, node_->now())
@@ -920,6 +977,7 @@ private:
     if(!deviation||*deviation>plannedSpliceEntryDistance(resolution))return {};
     const double measured=progress.curve_time,boundary=measured+ahead_s;
     if(!std::isfinite(measured)||measured<0.||boundary>old->getTimeSum()-.05)return {};
+    if(executableCollisionPrefix(*active_->proof)&&boundary>active_->proof->checked_to_time)return {};
     auto velocity=old->getDerivative();auto acceleration=velocity.getDerivative();
     const Eigen::Vector3d p=old->evaluateDeBoorT(boundary),v=velocity.evaluateDeBoorT(boundary),a=acceleration.evaluateDeBoorT(boundary);
     if(!p.allFinite()||!v.allFinite()||!a.allFinite()||v.norm()<.02)return {};
@@ -1010,7 +1068,7 @@ public:
        permit.trajectory_id!=trajectory||permit.frame_id!=frame_||permit.transport_mode!=mode_||
        ns(permit.source_stamp)<=0||ns(permit.source_stamp)>now+20000000LL||
        now-ns(permit.source_stamp)>750000000LL||ns(permit.valid_until)<=now||
-       !proof.valid||(!proof.whole_curve&&!proof.remaining_curve)||proof.sequence==0||
+       !proof.valid||executableCollisionPrefix(proof)||(!proof.whole_curve&&!proof.remaining_curve)||proof.sequence==0||
        proof.sequence<permit.validation_sequence||proof.version!=expected||
        proof.proposal_id!=active_->proposal||proof.trajectory_id!=trajectory||
        proof.frame_id!=frame_||proof.transport_mode!=mode_||proof.collision_policy!=geometry_policy_||
@@ -1169,7 +1227,18 @@ public:
     const auto& p=*view->progress;
     if(ns(p.header.stamp)==body_source_ns&&p.acceleration_valid) {
       const auto same_sample=measuredBoundary(p,body);
-      if(same_sample)result.acceleration=same_sample->acceleration;
+      if(same_sample){result.acceleration=same_sample->acceleration;return result;}
+    }
+    // Otherwise continue the committed curve's PLANNED acceleration at the
+    // tracker's measured progress. A zero restart every solve, with the body
+    // lagging its command, erased each curve's acceleration before the body
+    // could follow it: rolling solves then stalled near the startup speed.
+    // This is the plan's own continuity term, not a measured or predicted
+    // body state; velocity above stays the acquired odometry velocity.
+    if(auto curve=decodeSpliceCurve(view->spline.trajectory)) {
+      const double time=std::clamp(p.curve_time,0.,curve->getTimeSum());
+      const Eigen::Vector3d planned=curve->getDerivative().getDerivative().evaluateDeBoorT(time);
+      if(planned.allFinite())result.acceleration=planned;
     }
     return result;
   }
@@ -1944,6 +2013,8 @@ private:
       if(d.braking_model_sha256!=braking_->sha256||translation_invalid||std::abs(d.velocity.angular.z)>braking_->max_yaw||
           std::abs(d.velocity.linear.z)+std::abs(d.velocity.angular.x)+std::abs(d.velocity.angular.y)>1e-9)
         return wait(MotionCheckStage::PermitBindingMismatch);
+      if(!commandWithinCollisionPrefixLocked(*command_job,d,now))
+        return wait(MotionCheckStage::CommandBeyondClearPrefix);
       // max_speed/max_yaw cap REQUESTED commands, not independently measured
       // response. SDK amplitude is not a verified SI response calibration;
       // transient state overshoot must not turn a bounded correction into an
@@ -2035,6 +2106,39 @@ private:
     out.hold=d.hold||planarDemandIsZero(d.velocity);out.trajectory_id=d.trajectory_id;
     out.reason=d.reason;out.transport_mode=mode_;return out;
   }
+  struct HorizontalArc {
+    std::vector<double> times,distances;
+    static std::shared_ptr<const HorizontalArc> build(const scan_planner_msgs::msg::Bspline& spline) {
+      auto curve=decodeSpliceCurve(spline);if(!curve)return {};
+      const double duration=curve->getTimeSum();
+      if(duration<=.01||duration>120.)return {};
+      // Same sample grid and horizontal chord metric as Tracker's immutable
+      // EntryCurveCache / PreparedCurveGeometry. A stair uses planar travel,
+      // not its longer three-dimensional arc, for an SDK planar demand.
+      const unsigned count=std::clamp(static_cast<unsigned>(std::ceil(duration/.02)),40u,6000u);
+      auto out=std::make_shared<HorizontalArc>();
+      out->times.resize(count+1);out->distances.resize(count+1);
+      Eigen::Vector3d previous=curve->evaluateDeBoorT(0.);
+      if(!previous.allFinite())return {};
+      for(unsigned i=1;i<=count;++i) {
+        out->times[i]=duration*static_cast<double>(i)/count;
+        const Eigen::Vector3d point=curve->evaluateDeBoorT(out->times[i]);
+        if(!point.allFinite())return {};
+        out->distances[i]=out->distances[i-1]+(point-previous).head<2>().norm();previous=point;
+      }
+      return out;
+    }
+    double at(double time)const {
+      if(!std::isfinite(time)||times.size()<2||time<0.||time>times.back())
+        return std::numeric_limits<double>::quiet_NaN();
+      const auto upper=std::upper_bound(times.begin(),times.end(),time);
+      if(upper==times.end())return distances.back();
+      const auto i=static_cast<std::size_t>(upper-times.begin());
+      if(i==0)return distances.front();
+      const double fraction=(time-times[i-1])/(times[i]-times[i-1]);
+      return distances[i-1]+fraction*(distances[i]-distances[i-1]);
+    }
+  };
   struct Job {ew::TaggedBspline spline;ew::ExecutionVersion version;std::string proposal;
     std::optional<ew::SupportReference> support;double measured_time{0.};
     bool has_goal_yaw{false};double goal_yaw{0.};Eigen::Vector3d goal{Eigen::Vector3d::Zero()};
@@ -2050,7 +2154,8 @@ private:
     // Same immutable job identity; bounded history only for source pairing.
     // A commit/replacement owns a different Job and cannot inherit these.
     std::deque<ew::TrackingProgress> progress_history{};
-    std::shared_ptr<const PlanningSupport> geometry_support;};
+    std::shared_ptr<const PlanningSupport> geometry_support;
+    std::shared_ptr<const HorizontalArc> horizontal_arc;};
   const Job* localCommandGeometryLocked(const ew::MotionDemand& demand)const {
     const auto matches=[&](const std::optional<Job>& job) {
       return job&&job->version==demand.version&&
@@ -2063,6 +2168,55 @@ private:
        sameExecutionTask(*task_domain_,demand.version)&&matches(local_transition_incumbent_)&&
        sameExecutionTask(active_->version,demand.version))return &*local_transition_incumbent_;
     return nullptr;
+  }
+  // Consume SCAN's finite geometric domain, not another collision check.
+  // In particular, a demand already in flight when the domain shrinks may
+  // continue if its ORIGINAL remaining command interval fits the clear part.
+  // Controller braking/jerk shaping owns the normal approach to this endpoint.
+  // No map query, renewed timestamp, new physical braking claim or timeout is
+  // introduced here. Full-curve decisions keep their exact previous path.
+  bool commandWithinCollisionPrefixLocked(const Job& job,const ew::MotionDemand& demand,
+      std::int64_t now)const {
+    if(!job.proof||!executableCollisionPrefix(*job.proof))return true;
+    // A controller which already consumed this bound owns its braking law.
+    // Do not approve that same law a second time here: checking constant
+    // velocity over a command lease would reject its final smooth deceleration
+    // even while SCAN's current domain remains clear. Only a newly SHRUNK
+    // domain can make an older queued demand geometrically obsolete.
+    const auto consumed=std::find_if(proofs_.rbegin(),proofs_.rend(),[&](const auto& p){
+      return p.sequence==demand.validation_sequence&&p.version==job.version&&
+        p.trajectory_id==job.spline.trajectory.traj_id&&p.proposal_id==job.proposal;
+    });
+    if(consumed!=proofs_.rend()&&executableCollisionPrefix(*consumed)&&
+       consumed->checked_to_time<=job.proof->checked_to_time)return true;
+    if(body_history_.empty()||!braking_)return false;
+    const auto& body=body_history_.back();const auto& proof=*job.proof;
+    if(!body.twist||body.source_ns<ns(proof.body_source_stamp)||body.source_ns>now+20000000LL||
+       ns(proof.body_source_stamp)<=0)return false;
+    if(!job.horizontal_arc)return false;
+    const double speed=std::max(std::hypot(body.twist->linear.x,body.twist->linear.y),
+      std::hypot(demand.velocity.linear.x,demand.velocity.linear.y));
+    if(!std::isfinite(speed))return false;
+    // Progress is produced by the actual controller's XYZ projection and is
+    // admitted against this immutable Job. Do not re-run another projection
+    // with a different speed limit, or impose a new age limit on a persistent
+    // collision result. Use the newest causal sample, retaining source times.
+    const ew::TrackingProgress* progress=nullptr;
+    if(job.progress&&job.progress->valid&&ns(job.progress->header.stamp)<=body.source_ns)
+      progress=&*job.progress;
+    else for(auto i=job.progress_history.rbegin();i!=job.progress_history.rend();++i)
+      if(i->valid&&ns(i->header.stamp)<=body.source_ns){progress=&*i;break;}
+    if(!progress||!std::isfinite(progress->curve_time)||
+       progress->curve_time<proof.checked_from_time-1e-6||progress->curve_time>proof.checked_to_time)return false;
+    double remaining=job.horizontal_arc->at(proof.checked_to_time)-job.horizontal_arc->at(progress->curve_time);
+    if(!std::isfinite(remaining))return false;
+    const Eigen::Vector2d measured{progress->pose.position.x,progress->pose.position.y};
+    if(!measured.allFinite())return false;
+    remaining-=(body.pose.position.head<2>()-measured).norm();
+    const auto end=std::min<std::int64_t>({ns(demand.valid_until),
+      ns(demand.source_stamp)+braking_->commandPipelineNs(),ns(demand.body_source_stamp)+100000000LL});
+    const auto interval_start=std::max(now,body.source_ns);
+    return end>interval_start&&remaining>speed*double(end-interval_start)*1e-9+1e-6;
   }
   static BoundedExecutionTrace::IdentityInput traceIdentity(const std::optional<Job>& job) {
     return job?BoundedExecutionTrace::IdentityInput{&job->version,job->spline.trajectory.traj_id,job->proposal}:
@@ -2159,6 +2313,7 @@ private:
       // evidence. Preserve the existing relay's negative-history barrier:
       // a fresh positive cannot revive intent generated before the negative.
       if(!motionProof(proofs_,*latest_demand_,now,local_follower_))return false;
+      if(!commandWithinCollisionPrefixLocked(*job,*latest_demand_,now))return false;
     }
     if(last_delivered_local_command_&&last_delivered_local_command_->execution_id==c.execution_id&&
        sameExecutionTask(last_delivered_local_command_->version,c.version)&&
@@ -2490,22 +2645,42 @@ private:
       usablePlanningGeometry(*active_)&&active_->support->version==p.version&&
       active_->support->support_hash==p.support_hash&&
       active_->support->support_reference_id==p.support_reference_id&&
-      !p.valid&&p.reason=="occupied"&&(p.whole_curve||p.remaining_curve)&&
+      ((!p.valid&&p.reason=="occupied")||executableCollisionPrefix(p))&&(p.whole_curve||p.remaining_curve)&&
       p.frame_id==frame_&&p.transport_mode==mode_&&p.collision_policy==geometry_policy_;
   }
   // Called only after the real snapshot query and its source/order checks.
   // A single latest event is retained until consumed. Repeated occupied
   // refreshes for the same curve do not cancel the worker every 50 ms; a real
   // positive proof rearms the edge, and a replacement curve has a new edge.
-  bool recordCommittedProofLocked(const ew::TrajectoryValidation& p) {
+  bool recordCommittedProofLocked(const ew::TrajectoryValidation& p,
+      const CommittedCollisionContext& context={}) {
     if(!active_||active_->version!=p.version||active_->spline.trajectory.traj_id!=p.trajectory_id||
        (active_->proof&&!proofSupersedes(p,*active_->proof)))return false;
     active_->proof=p;
-    if(p.valid) {committed_collision_.reset();last_committed_collision_.reset();}
-    else if(committedCollisionMatchesLocked(p)) {
+    if(context.native_completed||(p.valid&&!executableCollisionPrefix(p))) {
+      completed_collision_owner_=std::make_pair(p.version,p.trajectory_id);
+      completed_collision_context_=context;
+      // A completed departure from clear-body/blocked-entry ends that edge.
+      // A later clear-body entry obstruction on the SAME curve must be able
+      // to request recovery again. Incomplete source/budget checks do not
+      // rearm it and cannot cause per-frame worker cancellation.
+      if(!context.requestsEntryRecovery())last_committed_entry_recovery_.reset();
+    }
+    if(committedCollisionMatchesLocked(p)) {
       const auto identity=std::make_pair(p.version,p.trajectory_id);
-      if(!last_committed_collision_||*last_committed_collision_!=identity)committed_collision_=p;
-    } else {
+      // A distant obstacle can later obstruct the measured entry while its
+      // replacement is solving. Permit that distinct recovery once, without
+      // cancelling a worker for every repeated negative map refresh.
+      const bool new_entry=context.requestsEntryRecovery()&&
+        (!last_committed_entry_recovery_||*last_committed_entry_recovery_!=identity);
+      if(!last_committed_collision_||*last_committed_collision_!=identity||new_entry) {
+        committed_collision_=p;committed_collision_context_=context;
+      }
+    } else if(p.valid) {
+      committed_collision_.reset();last_committed_collision_.reset();
+      committed_collision_context_={};last_committed_entry_recovery_.reset();
+    }
+    else {
       // Keep only the pending occupied wake through a pure source-expiry
       // refresh. Its own original lifetime/identity is never renewed, and p
       // remains the current (invalid) execution verdict above.
@@ -2519,7 +2694,7 @@ private:
         p.sequence>=committed_collision_->sequence&&
         ns(p.check_end)>=ns(committed_collision_->check_end)&&
         ns(p.check_end)<ns(committed_collision_->valid_until);
-      if(!pending_obstacle)committed_collision_.reset();
+      if(!pending_obstacle){committed_collision_.reset();committed_collision_context_={};}
     }
     return true;
   }
@@ -2733,6 +2908,8 @@ private:
     local_prepare_request_.reset();local_commit_fact_.reset();
     prepared_demand_.reset();latest_demand_.reset();pending_local_demand_.reset();blocked_entry_.reset();entry_reseed_.reset();
     committed_collision_.reset();last_committed_collision_.reset();
+    committed_collision_context_={};last_committed_entry_recovery_.reset();
+    completed_collision_owner_.reset();completed_collision_context_={};
     last_entry_reseed_.reset();last_terminal_reseed_.reset();last_deviation_reseed_.reset();committed_jobs_.clear();
     last_preview_candidate_reseed_.reset();
     permits_.clear();motion_proofs_.clear();prepared_motion_proofs_.clear();tombstone_motion_proofs_.clear();
@@ -3659,7 +3836,12 @@ private:
     result.trajectory_id=job.spline.trajectory.traj_id;result.sequence=++sequence_;
     result.check_begin=rclcpp::Time(clock());
     std::int64_t acquired_body_source_ns=0;
+    CommittedCollisionContext collision_context;
+    bool committed_for_prefix=false,committed_during_check=false;
+    const char* prefix_block="not_evaluated";
     {std::lock_guard<std::mutex> l(mutex_);
+      const auto same=[&](const std::optional<Job>& j){return j&&sameJob(*j,job);};
+      committed_for_prefix=local_follower_&&(same(active_)||same(local_transition_incumbent_));
       // UNIX seconds represented as double cannot recover the original ROS
       // nanoseconds. Bind this proof to the exact acquired sample used by the
       // query, not a rounded timestamp or the latest unrelated body callback.
@@ -3806,6 +3988,7 @@ private:
         std::optional<std::pair<Eigen::Vector3d,double>> first_occupied_query;
         std::size_t first_occupied_index=0;
         auto completion=connection.completion;
+        CurveCheckPrefix prefix;
         const auto query_begin=std::chrono::steady_clock::now();
         if(join) {
           const double geometry_extent=map.queryBodyExtent(official_geometry);
@@ -3834,15 +4017,52 @@ private:
             connection.connection,preview_candidate?job.preview_candidate_origin->policy.connector_m:
               NoMotionPreviewConnectionPolicy::max_connector_m,&completion,
             std::numeric_limits<double>::infinity(),{},
-            official_geometry&&!map.planningRequiresObservedFree());
+            official_geometry&&!map.planningRequiresObservedFree(),&prefix);
           resource_incomplete=completion==CurveCheckCompletion::BudgetExhausted||
               (arc_domain.has_value()&&remaining<=0.);
+          if(completion==CurveCheckCompletion::Blocked||completion==CurveCheckCompletion::Clear)collision_context={
+            prefix.first_blocked_phase,prefix.actual_body_checked,prefix.actual_body_clear,true};
+          // The same native sweep has already checked the actual connector,
+          // the reverse margin and every segment up to this boundary. A
+          // witnessed obstacle farther along requests a new solve; it does
+          // not invalidate those completed segments. Candidates still need
+          // their entire curve. Unknowns and incomplete checks are unchanged.
+          // The follower may commit this curve while it is still being checked
+          // under the candidate whole-curve rule. A forward obstacle found then
+          // is not the committed-curve verdict, which keeps the clear prefix and
+          // also needs the measured remaining domain and reverse margin this
+          // check never computed. Publish no verdict (the last completed state
+          // stands) and check it as committed next cycle, instead of a one-cycle
+          // stop. A block at the entry or behind the body still stops now.
+          if(!result.valid&&!committed_for_prefix&&local_follower_) {
+            std::lock_guard<std::mutex> l(mutex_);
+            committed_during_check=(active_&&sameJob(*active_,job))||
+                (local_transition_incumbent_&&sameJob(*local_transition_incumbent_,job));
+          }
+          const bool defer_to_committed_check=committed_during_check&&
+              completion==CurveCheckCompletion::Blocked&&prefix.entry_clear&&prefix.reverse_margin_clear&&
+              prefix.first_blocked_phase==CurveCheckPhase::ForwardCurve;
+          if(defer_to_committed_check){resource_incomplete=true;prefix_block="commit_during_candidate_check";}
+          else if(!result.valid)prefix_block=!committed_for_prefix?"not_committed":!official_geometry?"geometry_policy":
+              !domain?"no_measured_domain":completion!=CurveCheckCompletion::Blocked?"check_not_blocked":
+              !prefix.entry_clear?"entry_blocked":!prefix.reverse_margin_clear?"reverse_margin_blocked":
+              prefix.first_blocked_phase!=CurveCheckPhase::ForwardCurve?"blocked_before_forward_curve":
+              !std::isfinite(prefix.last_fully_checked_time)||prefix.last_fully_checked_time<=*join?
+                "prefix_not_past_join":prefix.last_fully_checked_time>=result.curve_duration?
+                "prefix_reaches_curve_end":"";
+          if(!result.valid&&committed_for_prefix&&official_geometry&&domain&&
+             completion==CurveCheckCompletion::Blocked&&prefix.entry_clear&&
+             prefix.reverse_margin_clear&&prefix.first_blocked_phase==CurveCheckPhase::ForwardCurve&&
+             std::isfinite(prefix.last_fully_checked_time)&&
+             prefix.last_fully_checked_time>*join&&prefix.last_fully_checked_time<result.curve_duration) {
+            result.valid=true;result.checked_to_time=prefix.last_fully_checked_time;
+          }
           if(result.valid&&planning_only_geometry_) {
             if(no_motion_preview||preview_candidate)next_preview_progress=preview;
             else next_preview_progress=NoMotionPreviewProgress{NoMotionPreviewStatus::Connected,*join,
               result.valid_start_arc_length,result.valid_start_arc_length,0.,body.source_stamp,body.position};
           }
-          if(result.valid&&job.has_goal_yaw&&std::isfinite(job.goal_yaw)&&
+          if(result.valid&&result.checked_to_time==result.curve_duration&&job.has_goal_yaw&&std::isfinite(job.goal_yaw)&&
              (body.position-job.goal).norm()<=.25) {
             double measured_yaw=0.;
             if(measuredBodyYaw(body,frame_,clock()*1e-9,.4,measured_yaw)) {
@@ -3861,7 +4081,8 @@ private:
           }
         }
         const double query_seconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-query_begin).count();
-        result.reason=result.valid?geometry_policy_:occupied?"occupied":unknown?"unknown_or_unobserved":
+        result.reason=result.valid?(result.checked_to_time<result.curve_duration?
+          "occupied_ahead_replanning":geometry_policy_):occupied?"occupied":unknown?"unknown_or_unobserved":
           !join?(preview_candidate?candidateAcceptanceReason(connection.candidate_outcome):
             no_motion_preview&&preview.status==NoMotionPreviewStatus::ReplanFromMeasuredBody?
             "preview_connection_out_of_range":"measured_projection_or_connection_invalid"):
@@ -3873,12 +4094,21 @@ private:
         const auto log_now=std::chrono::duration_cast<std::chrono::nanoseconds>(
           std::chrono::steady_clock::now().time_since_epoch()).count();
         auto prior_log=proof_log_steady_ns_.load();
-        if(node_&&!result.valid&&log_now-prior_log>=250000000LL&&
-           proof_log_steady_ns_.compare_exchange_strong(prior_log,log_now)) {
+        auto prior_negative=negative_committed_log_curve_.load();
+        const bool first_committed_negative=!result.valid&&(committed_for_prefix||committed_during_check)&&
+            prior_negative!=result.trajectory_id&&
+            negative_committed_log_curve_.compare_exchange_strong(prior_negative,result.trajectory_id);
+        if(node_&&(!result.valid||executableCollisionPrefix(result))&&(first_committed_negative||
+           (log_now-prior_log>=250000000LL&&proof_log_steady_ns_.compare_exchange_strong(prior_log,log_now)))) {
+          RCLCPP_WARN(node_->get_logger(),"ExecutionProofCommit curve=%ld committed=%d committed_during_check=%d valid=%d prefix_block=%s",
+              result.trajectory_id,committed_for_prefix,committed_during_check,result.valid,
+              result.valid&&!resource_incomplete?"":prefix_block);
           RCLCPP_WARN(node_->get_logger(),
-          "Execution proof curve=%ld measured_progress=%d residual=%.6f queries=%zu check_ms=%.3f reason=%s completion=%s body_source_ns=%ld progress_source_ns=%ld",
+          "Execution proof curve=%ld measured_progress=%d residual=%.6f queries=%zu check_ms=%.3f reason=%s completion=%s body_source_ns=%ld progress_source_ns=%ld checked_from=%.6f measured=%.6f checked_to=%.6f duration=%.6f collision_phase=%s actual_body_checked=%d actual_body_clear=%d",
           result.trajectory_id,domain.has_value(),join_residual,queries,query_seconds*1000.,result.reason.c_str(),
-          curveCheckCompletionName(completion),acquired_body_source_ns,connection.progress_source_ns);
+          curveCheckCompletionName(completion),acquired_body_source_ns,connection.progress_source_ns,
+          result.checked_from_time,result.valid_start_time,result.checked_to_time,result.curve_duration,
+          curveCheckPhaseName(collision_context.phase),collision_context.actual_body_checked,collision_context.actual_body_clear);
           if(first_occupied_query) {
             const auto diagnostic_begin=std::chrono::steady_clock::now();
             const auto detail=describeCurveCollisionWitness(map,first_occupied_query->first,
@@ -3894,7 +4124,10 @@ private:
         }
       }
     }
-    if(result.valid&&ValidationCycle::Clock::now()>=round_deadline) {
+    // A witnessed obstacle has already completed this narrower geometric
+    // verdict. Diagnostic logging afterwards must not turn it into an
+    // inconclusive refresh and leave the old whole-curve CLEAR in force.
+    if(result.valid&&!executableCollisionPrefix(result)&&ValidationCycle::Clock::now()>=round_deadline) {
       result.valid=false;result.reason="curve_check_budget_exhausted";resource_incomplete=true;
     }
     // An incomplete attempt is neither a collision nor a new free verdict.
@@ -3949,6 +4182,8 @@ private:
     if(observation) {
       auto& e=observation->event;e.ros_ns=ns(result.check_end);e.valid_until_ns=ns(result.valid_until);
       e.reason.set(result.reason);e.check.check_end_ns=ns(result.check_end);e.check.valid=result.valid;
+      e.check.executable_prefix=executableCollisionPrefix(result);
+      e.check.curve_domain={result.checked_from_time,result.valid_start_time,result.checked_to_time,result.curve_duration};
     }
     const auto discarded=[&](std::string_view why) {
       if(observation)observation->event.check.disposition.set(why);
@@ -3990,7 +4225,7 @@ private:
         active_->proof->front_ray_source_stamp!=result.front_ray_source_stamp||
         active_->proof->rear_ray_source_stamp!=result.rear_ray_source_stamp||
         active_->proof->map_snapshot_revision!=result.map_snapshot_revision);
-      if(same(active_))recordCommittedProofLocked(result);
+      if(same(active_))recordCommittedProofLocked(result,collision_context);
       if(same(local_transition_incumbent_))local_transition_incumbent_->proof=result;
       if(same(candidate_))candidate_->proof=result;
       if(same(prepared_))prepared_->proof=result;
@@ -4197,7 +4432,11 @@ private:
   std::optional<ew::MotionValidation> blocked_entry_;
   std::uint64_t last_blocked_entry_sequence_{0};
   std::optional<ew::TrajectoryValidation> committed_collision_;
+  CommittedCollisionContext committed_collision_context_;
+  CommittedCollisionContext completed_collision_context_;
+  std::optional<std::pair<ew::ExecutionVersion,std::int64_t>> completed_collision_owner_;
   std::optional<std::pair<ew::ExecutionVersion,std::int64_t>> last_committed_collision_;
+  std::optional<std::pair<ew::ExecutionVersion,std::int64_t>> last_committed_entry_recovery_;
   std::optional<ew::TrajectoryAdmission> entry_reseed_;
   std::uint64_t last_entry_admission_sequence_{0};
   std::optional<std::pair<ew::ExecutionVersion,std::int64_t>> last_entry_reseed_,last_terminal_reseed_;
@@ -4211,6 +4450,8 @@ private:
   std::optional<ew::LocalMotionCommand> last_delivered_local_command_;
   std::atomic<std::uint64_t> sequence_{0};std::uint64_t permit_sequence_{0};
   std::atomic<std::int64_t> proof_log_steady_ns_{0};
+  // First negative verdict per committed curve bypasses the shared throttle.
+  std::atomic<std::int64_t> negative_committed_log_curve_{-1};
   std::atomic<std::int64_t> budget_log_steady_ns_{0};
   rclcpp::Publisher<ew::TrajectoryValidation>::SharedPtr pub_;
   rclcpp::Publisher<ew::TaggedBspline>::SharedPtr committed_pub_;

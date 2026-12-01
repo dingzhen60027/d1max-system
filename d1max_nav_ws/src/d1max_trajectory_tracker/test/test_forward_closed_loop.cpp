@@ -36,7 +36,7 @@ template<class C> auto errorScale(C& c,double value,int)->decltype(c.steering_er
 template<class C> void errorScale(C&,double,long) {}
 Policy policy() {
   const auto yaml=YAML::LoadFile(configuredPath("D1MAX_TRACKING_CONFIG","src/d1max_pct_scan/config/motion_tracking.yaml").string());
-  std::ifstream input(configuredPath("D1MAX_RUNTIME_MOTION_PROFILE","src/d1max_pct_scan/config/runtime_motion_profile.json"));
+  std::ifstream input(configuredPath("D1MAX_RUNTIME_MOTION_PROFILE","src/d1max_pct_scan/test/fixtures/runtime_motion_profile_v4_operator.json"));
   if(!input)throw std::runtime_error("runtime motion profile missing");
   nlohmann::json profile;input>>profile;
   Policy p;auto& c=p.control;auto& m=p.mapping;

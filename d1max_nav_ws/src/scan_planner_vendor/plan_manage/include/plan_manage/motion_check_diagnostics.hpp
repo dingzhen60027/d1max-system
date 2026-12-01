@@ -23,7 +23,7 @@ enum class MotionCheckStage : std::size_t {
   OwnerPermitChanged, ActiveProofExpired, VerdictPublished, LocalCommandRelayed,
   DemandContractInvalid, DemandAuthorityMismatch, DemandSequenceNotNew,
   CandidateCommitPending, CandidateProofUnavailable, CandidateSourceExpired,
-  NativePipelineFault, Count
+  NativePipelineFault, CommandBeyondClearPrefix, Count
 };
 
 class MotionCheckDiagnostics {
@@ -65,7 +65,7 @@ public:
       "active_curve_proof_expired","actual_verdict_published","local_command_relayed",
       "demand_contract_invalid","demand_authority_mismatch","demand_sequence_not_new",
       "waiting_candidate_commit","candidate_proof_unavailable","candidate_source_expired",
-      "native_input_or_pipeline_fault"}};
+      "native_input_or_pipeline_fault","command_would_cross_clear_prefix_end"}};
     const auto i=static_cast<std::size_t>(stage);
     return i<names.size()?names[i]:"unknown_diagnostic_stage";
   }

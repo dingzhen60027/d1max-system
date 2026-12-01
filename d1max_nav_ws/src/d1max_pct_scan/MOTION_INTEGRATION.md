@@ -76,7 +76,7 @@ Humble Collision Monitor 原生在持续零速超过 `stop_pub_timeout` 后不�
 
 - `d1max_navigation` 352 项、`d1max_pct_scan` 561 项 Python 回归通过；跟踪器 29 项 C++ 回归通过。
 - SDK 6 个 CTest 套件、地图/规划器 9 个 CTest 套件、碰撞监控套件通过。仅使用内存、模拟发送器或私有 loopback Zenoh。
-- [原生 SCAN 五场景结果](/home/dndx/d1max_nav_ws/log/offline_native_scan_scenarios/20260926_160903_2e87cd52/report.json)：直走廊、完整箱体绕行、20 cm 箱体绕行通过；靠近遮挡物及封闭通道时等待、不产生越障曲线。完整曲线由独立采样器对已知几何检查。
-- [规划桥接联检](/home/dndx/d1max_nav_ws/log/offline_live_chain_smoke/20260926_161005_31bf419b/report.json) 20 项通过；[运动接口联检](/home/dndx/d1max_nav_ws/log/offline_motion_chain_smoke/20260926_160904_e114e303/report.json) 21 项通过。后者 SDK 为虚拟服务、碰撞为明确的透传夹具，不能代替原生碰撞测试或实机验证。
+- [原生 SCAN 五场景结果](/home/dndx/d1max/nav_ws/log/offline_native_scan_scenarios/20260926_160903_2e87cd52/report.json)：直走廊、完整箱体绕行、20 cm 箱体绕行通过；靠近遮挡物及封闭通道时等待、不产生越障曲线。完整曲线由独立采样器对已知几何检查。
+- [规划桥接联检](/home/dndx/d1max/nav_ws/log/offline_live_chain_smoke/20260926_161005_31bf419b/report.json) 20 项通过；[运动接口联检](/home/dndx/d1max/nav_ws/log/offline_motion_chain_smoke/20260926_160904_e114e303/report.json) 21 项通过。后者 SDK 为虚拟服务、碰撞为明确的透传夹具，不能代替原生碰撞测试或实机验证。
 
 堵路场景的测试起点调整为接近障碍物：远离障碍时，规划器合法地生成障碍前的安全接近段，不等于已经绕过障碍，也不应直接算作穿障失败。保留首次失败记录，未靠放宽生产碰撞参数使测试通过。

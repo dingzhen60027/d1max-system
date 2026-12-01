@@ -13,7 +13,7 @@ from d1max_pct_scan.robot_self_geometry import RobotSelfModel, SelfFilterConfig
 
 
 CONFIG = SelfFilterConfig(max_classification_ms=1000)
-OFFICIAL = Path('/home/dndx/智元四足机器人D1 Max二次开发文档资料包v0.1.0/'
+OFFICIAL = Path('/home/dndx/d1max/platform/'
                 'd1max_ros2/urdf_ws/src/max_description/urdf/max.urdf')
 
 

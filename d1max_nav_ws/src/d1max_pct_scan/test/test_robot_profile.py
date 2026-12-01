@@ -130,6 +130,30 @@ def test_planar_clearance_preserves_legacy_cylinder_centres_and_expands_radius(p
             assert padded[key] == value
 
 
+def test_default_restored_clearance_preserves_nominal_body_and_other_parameters(profile):
+    config = PROFILE.with_name('d1max_scan_planner.yaml')
+    parameters = yaml.safe_load(config.read_text())['/**/scan_planner_node']['ros__parameters']
+    assert parameters['planar_clearance_m'] == .05
+    assert parameters['stair_planar_clearance_m'] == .025
+    original = deepcopy(profile)
+    result = scan_robot_parameters(profile, strict_layer_available=False,
+        planar_clearance_m=parameters['planar_clearance_m'],
+        stair_planar_clearance_m=parameters['stair_planar_clearance_m'])
+    previous = scan_robot_parameters(profile, strict_layer_available=False,
+        planar_clearance_m=0., stair_planar_clearance_m=0.)
+    assert result['grid_map.collision_model'] == 'oriented_box'
+    assert result['grid_map.box_length'] == pytest.approx(1.03)
+    assert result['grid_map.box_width'] == pytest.approx(.40)
+    assert result['grid_map.box_nominal_length'] == .93
+    assert result['grid_map.box_nominal_width'] == .30
+    assert result['grid_map.stair_planar_clearance'] == .025
+    changed = {key for key in result if result[key] != previous[key]}
+    assert changed == {'grid_map.box_length', 'grid_map.box_width',
+                       'grid_map.double_cylinder_radius', 'grid_map.stair_planar_clearance'}
+    assert result['grid_map.body_below'] == result['grid_map.body_above'] == .25
+    assert profile == original
+
+
 @pytest.mark.parametrize('clearance', [-.001, float('nan'), float('inf'), float('-inf'),
                                        1e308, True, False, None, '.025'])
 def test_planar_clearance_rejects_invalid_config_not_by_truthiness(profile, clearance):

@@ -28,7 +28,7 @@ class OpenRemoteRequest(BaseModel):
 class RemoteApplication:
     def __init__(self, root: Path | None = None, *, runner=None, timeout=30.0):
         self.root = (root or Path(os.environ.get(
-            "D1MAX_REMOTE_ROOT", str(Path.home() / "d1max_sdk_remote")))).resolve()
+            "D1MAX_REMOTE_ROOT", str(Path.home() / "d1max/sdk_remote")))).resolve()
         self.runner = runner or subprocess.run
         self.timeout = timeout
         self.lock = threading.Lock()

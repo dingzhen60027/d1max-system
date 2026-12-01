@@ -223,6 +223,8 @@ class ReferenceCallbacks:
             body_height_m=params['body_height_m'],body_height_calibration_id=params['body_height_calibration_id'],
             publish_staging=self.prepare,freshness_s=freshness,
             reference_horizon_m=params.get('reference_horizon_m',2.),
+            # 0 (unset) keeps one length for the whole window, as before.
+            solver_horizon_m=params.get('solver_horizon_m') or None,
             preview_only=self.execution_purpose=='planning_only',
             execution_mode_policy=self.execution_mode_policy)
         from .segment_transition import SegmentTransitionInbox
@@ -2034,7 +2036,11 @@ class ReferenceCallbacks:
                     if t.latest_local else None),
                 correspondence_source_age_ms=(round((now-core._last_sample[0])*1e-6,3)
                     if core and core._last_sample else None),
-                owner_curve=self.local_commit.trajectory_id if self.local_commit else -1)
+                owner_curve=self.local_commit.trajectory_id if self.local_commit else -1,
+                # Signed body offset from the route (+ left), to see stair drift.
+                cross_track_m=(round(core._progress.cross_track_signed_m,3)
+                    if core and core._progress else None),
+                segment=(core._segments[core._segment]['segment_id'] if core else None))
         pending_debug,pending_received=self.pending_debug_fact()
         if t.accepted is not None:
             d,debug_received=self.debug_facts.get(self.committed_debug_key(),(None,-math.inf))
@@ -2123,7 +2129,7 @@ def main(args=None):
             defaults=dict(session_id='',map_version_id='',expected_source_map_sha256='',
                 expected_tomogram_sha256='',expected_conditioning_sha256='',body_height_m=.55,
                 body_height_calibration_id='',freshness_s=.4,map_evidence_max_age_s=.4,transport_mode='live',planning_manifest='',
-                reference_horizon_m=2.,floor_id='',local_state_enabled=False,async_support_preparation=True,
+                reference_horizon_m=2.,solver_horizon_m=0.,floor_id='',local_state_enabled=False,async_support_preparation=True,
                 geometry_owner='local_executor',execution_purpose='execution',execution_mode_policy='segment_modes')
             p={k:self.declare_parameter(k,v).value for k,v in defaults.items()}
             durable=QoSProfile(depth=1,reliability=ReliabilityPolicy.RELIABLE,durability=DurabilityPolicy.TRANSIENT_LOCAL)

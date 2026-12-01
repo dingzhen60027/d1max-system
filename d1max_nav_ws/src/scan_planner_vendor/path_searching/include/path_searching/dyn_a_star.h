@@ -28,12 +28,20 @@ struct ExactReferenceHeadingRecovery {
   bool start{false};
   bool target{false};
 };
+// Only the first physical solve anchor has an acquired orientation. A
+// synthetic detour anchor, rebound anchor or future splice has none.
+struct ExactReferenceDeparture {
+  Eigen::Vector3d rpy;
+  std::function<int(double)> entry_occupancy;
+};
 struct GridNode {
   enum enum_state { OPENSET=1,CLOSEDSET=2,UNDEFINED=3 };
   std::uint64_t rounds{0};
   enum_state state{UNDEFINED};
   Eigen::Vector3i index{Eigen::Vector3i::Zero()};
   double gScore{inf},fScore{inf};
+  // Search-local soft quality only; refreshed with rounds, never occupancy.
+  double clearance_cost{0.};
   GridNodePtr cameFrom{nullptr};
   std::size_t heap_index{std::numeric_limits<std::size_t>::max()};
 };
@@ -62,6 +70,7 @@ class AStar {
   GridMap::Ptr grid_map_;
   scan_planner::SolveBudget::Ptr solve_budget_;
   std::optional<double> frozen_body_yaw_;
+  double reference_clearance_{0.};
   using SearchClock=std::chrono::steady_clock;
   using SearchNow=std::function<SearchClock::time_point()>;
   SearchNow search_now_;
@@ -115,6 +124,14 @@ class AStar {
   // configuration. This does not change the native 2.5D neighbour algorithm.
   void initGridMapFromEnvironment(GridMap::Ptr occ_map);
   void setSolveBudget(const scan_planner::SolveBudget::Ptr &budget) { solve_budget_=budget; }
+  // Only exact reference detours use this preference. Rebound/internal search
+  // and the collision predicate remain unchanged. A narrow passage is still
+  // traversable: lack of comfort adds finite cost, never a blocked cell.
+  double exchangeReferenceClearance(double distance) {
+    if(!std::isfinite(distance)||distance<0.||distance>.5)
+      throw std::invalid_argument("invalid reference clearance preference");
+    const double previous=reference_clearance_;reference_clearance_=distance;return previous;
+  }
   // One immutable solve's body orientation, not the edge/velocity bearing.
   // The owner explicitly resets this to nullopt on each path-tangent attempt.
   void setFrozenBodyYaw(std::optional<double> yaw) {
@@ -140,6 +157,9 @@ class AStar {
       bool adjust_endpoints=true,bool recover_reference_lattice=false);
   ASTAR_RET AstarSearch(double step_size,Eigen::Vector3d start_pt,Eigen::Vector3d end_pt,
       bool adjust_endpoints,bool recover_reference_lattice,ExactReferenceHeadingRecovery heading_recovery);
+  ASTAR_RET AstarSearch(double step_size,Eigen::Vector3d start_pt,Eigen::Vector3d end_pt,
+      bool adjust_endpoints,bool recover_reference_lattice,ExactReferenceHeadingRecovery heading_recovery,
+      const ExactReferenceDeparture *departure);
   std::vector<Eigen::Vector3d> getPath();
 };
 inline double AStar::getHeu(GridNodePtr node1,GridNodePtr node2) {

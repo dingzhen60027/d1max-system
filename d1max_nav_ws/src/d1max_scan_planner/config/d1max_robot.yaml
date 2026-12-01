@@ -6,7 +6,7 @@ sources:
     path: ${D1MAX_VENDOR_ROOT}/产品说明书/D1 Max产品规格书_v2.0_20260224.pdf
     page: 1
   sdk_move:
-    path: ${D1MAX_VENDOR_ROOT}/sdk/中狗highlevel-sdk-v0.1.0-Chargingv2/ubuntu22.04/RobotSDK-0.1.0-charging_v2-x86_64/docs/zh/sdk_client_api_cn.md
+    path: ${D1MAX_VENDOR_ROOT}/sdk/highlevel_sdk_v0.1.0_charging_v2/ubuntu22.04/RobotSDK-0.1.0-charging_v2-x86_64/docs/zh/sdk_client_api_cn.md
     sections: [SetSpeed, Move]
   urdf:
     path: ${D1MAX_APP_ROOT}/urdf_ws/src/max_description/urdf/max.urdf

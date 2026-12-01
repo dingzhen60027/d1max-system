@@ -384,7 +384,7 @@ Python 回归含真实地图资料的会话生成、准入及退役竞态、同�
 各组 `*-regression.xml`，可重现 Python 回归：
 
 ```bash
-cd /home/dndx/d1max_nav_ws
+cd /home/dndx/d1max/nav_ws
 source /opt/ros/humble/setup.bash
 source experiments/single_floor_execution_20261003_system_v2/native/install/local_setup.bash
 source experiments/single_floor_execution_20261003_system_v2/interfaces/install/local_setup.bash
@@ -574,14 +574,14 @@ SCAN 用实时局部占据图对当前参考段搜索绕行并优化机身样条
 跨层工作进程常驻约 6.22 GiB、峰值约 7.42 GiB；缓存有上限但不是低内存实现。
 规划过程中机身离开起点超过 0.3 m 仍可能触发重新规划，尚未实现带完整检查的移动起点裁剪衔接。
 
-- [真实 bag 最终修改后报告](/home/dndx/d1max_nav_ws/log/scan_bag_replay/20260925_native_actual_reverse_boundary_01/report.json)
-- [跨层计时与换目标一致性](/home/dndx/d1max_nav_ws/log/pct_performance_20260924/wall_crossfloor_multigoal.json)
+- [真实 bag 最终修改后报告](/home/dndx/d1max/nav_ws/log/scan_bag_replay/20260925_native_actual_reverse_boundary_01/report.json)
+- [跨层计时与换目标一致性](/home/dndx/d1max/nav_ws/log/pct_performance_20260924/wall_crossfloor_multigoal.json)
 
 2026-09-25 00:08 的最终隔离接线回归通过 20 项：真实 PCT 地图的短路线首次发布
 约 2.06 s，同图换目标约 0.52 s；对应局部曲线显示约 2.08 / 0.56 s，取消清理约 7 ms。
 覆盖短断流后的重新核验、换初值/epoch、旧结果拒绝、快速换目标及单工作进程限制。
 这里使用明确标注的理想静止位姿和解析空房间扫描，不能与上述真实 bag 结果合并成
-“真实定位到执行闭环通过”。[接线报告](/home/dndx/d1max_nav_ws/log/offline_live_chain_smoke/20260925_000856_7d142b1e/report.json)
+“真实定位到执行闭环通过”。[接线报告](/home/dndx/d1max/nav_ws/log/offline_live_chain_smoke/20260925_000856_7d142b1e/report.json)
 记录了所有子进程退出及隔离端口释放；没有启动 SDK、跟踪器或速度发布。
 首次启动失败的测试夹具漏配局部前视参数，失败记录保留在相邻 `20260925_000621_df6f4879`
 目录，补齐生产配置后才得到以上通过结果，没有放宽生产输入门控。
@@ -604,12 +604,12 @@ SCAN 用实时局部占据图对当前参考段搜索绕行并优化机身样条
 全链路样例的点云桥接 P95 为 `5.24 ms`，局部 PCT 支撑校验记录最长 `12.06 ms`。
 静态全局计算保持最多一个工作进程，未因短时点云丢失反复重跑。
 
-- [四场景报告](/home/dndx/d1max_nav_ws/log/offline_native_scan_scenarios/20260924_203436_642c90e5/report.json)与[实际输出曲线](/home/dndx/d1max_nav_ws/log/offline_native_scan_scenarios/20260924_203436_642c90e5/native_scan_scenarios.png)。
-- [20 项全链路报告](/home/dndx/d1max_nav_ws/log/offline_live_chain_smoke/20260924_203534_34683d8d/report.json)。
-- [完整跨层地面支持报告](/home/dndx/d1max_nav_ws/log/offline_live_chain_smoke/20260924_201121_a8d9d02b/ground_support_report.json)。
+- [四场景报告](/home/dndx/d1max/nav_ws/log/offline_native_scan_scenarios/20260924_203436_642c90e5/report.json)与[实际输出曲线](/home/dndx/d1max/nav_ws/log/offline_native_scan_scenarios/20260924_203436_642c90e5/native_scan_scenarios.png)。
+- [20 项全链路报告](/home/dndx/d1max/nav_ws/log/offline_live_chain_smoke/20260924_203534_34683d8d/report.json)。
+- [完整跨层地面支持报告](/home/dndx/d1max/nav_ws/log/offline_live_chain_smoke/20260924_201121_a8d9d02b/ground_support_report.json)。
 
 没有隐藏此前失败：将静态 PCD 裁剪重复当作实时扫描的旧夹具，在严格已观测空间
-检查下未能出局部轨迹，[失败报告仍保留](/home/dndx/d1max_nav_ws/log/offline_live_chain_smoke/20260924_202813_637b30b4/report.json)。
+检查下未能出局部轨迹，[失败报告仍保留](/home/dndx/d1max/nav_ws/log/offline_live_chain_smoke/20260924_202813_637b30b4/report.json)。
 静态地图点集不是带可见性和真实射线原点的首回波扫描，不能为它补造自由空间。
 接线回归因此显式选择 `--sensor-fixture analytic_room`；原 `pcd_crop` 模式保留，
 二者结果不混称为真实 PCD 环境避障通过。四场景里多视角只移动解析传感器原点、
@@ -646,14 +646,14 @@ Web 按“定位 / 全局规划 / 局部规划”显示，不绑定算法名称�
 
 局部标记保留最多 2 秒，实时机身箭头最多 0.5 秒；短缺数据改成灰色“上次位置”，按原测量时间最多保留 2 秒，不发布假里程计或 TF。取消、跨代、失败或断流撤销对应局部输出；全局路线显示与局部执行引用分开，同身份软暂停保留蓝线。侧栏核对会话与源时间，不能靠迟到消息重新变绿。局部占用是可选原生诊断层，不是运动放行依据。**所有颜色中的“有效”都仅指本次可视化接线有效，绝非实机碰撞安全认证。**
 
-可视化验收（2026-09-24）：393 项 Python 规划/预处理测试、39 项 Qt/RViz 插件测试、3 项原生诊断几何测试通过。[原生全链路报告](/home/dndx/d1max_nav_ws/log/offline_live_chain_smoke/20260924_164158_87f4feec/report.json)的 18 项检查通过，黄线/目标逐点来自同一次原生选择，和绿色样条编号一致；换目标、取消、点云中断、epoch 更换及旧代际重放均按预期清理。该次短路线只覆盖“局部目标已经是最终目标”的原生运行分支，未用实机验证较长路径的跟进。[RViz 状态/机身标记报告](/home/dndx/d1max_nav_ws/log/offline_live_view_smoke/20260924_164114_fd6e23fe/report.json)的 19 项检查通过，包含旧 epoch 机身不能重现与断流删除。两项 ROS 验收均使用隔离 Zenoh Domain 224 / loopback 17467、理想模拟位姿，没有 SDK、真实定位器或控制器；已回收测试进程。
+可视化验收（2026-09-24）：393 项 Python 规划/预处理测试、39 项 Qt/RViz 插件测试、3 项原生诊断几何测试通过。[原生全链路报告](/home/dndx/d1max/nav_ws/log/offline_live_chain_smoke/20260924_164158_87f4feec/report.json)的 18 项检查通过，黄线/目标逐点来自同一次原生选择，和绿色样条编号一致；换目标、取消、点云中断、epoch 更换及旧代际重放均按预期清理。该次短路线只覆盖“局部目标已经是最终目标”的原生运行分支，未用实机验证较长路径的跟进。[RViz 状态/机身标记报告](/home/dndx/d1max/nav_ws/log/offline_live_view_smoke/20260924_164114_fd6e23fe/report.json)的 19 项检查通过，包含旧 epoch 机身不能重现与断流删除。两项 ROS 验收均使用隔离 Zenoh Domain 224 / loopback 17467、理想模拟位姿，没有 SDK、真实定位器或控制器；已回收测试进程。
 
 ```bash
 # 下列命令仅供维护；日常使用 Web 的统一启动/停止按钮。
-/home/dndx/d1max_nav_ws/scripts/planning/start_live_planning_view.sh status
-/home/dndx/d1max_nav_ws/scripts/planning/start_live_planning_view.sh stop
+/home/dndx/d1max/nav_ws/scripts/planning/start_live_planning_view.sh status
+/home/dndx/d1max/nav_ws/scripts/planning/start_live_planning_view.sh stop
 # 不连接、不启动节点，只检查配置并生成参数快照：
-/home/dndx/d1max_nav_ws/scripts/planning/start_live_planning_view.sh prepare
+/home/dndx/d1max/nav_ws/scripts/planning/start_live_planning_view.sh prepare
 ```
 
 关闭 RViz、停止 Web 或任一必要节点退出，会结束本次入口拥有的定位/规划进程；传感器通信后台由原有 Connect/Disconnect 管理。Web 与旧定位入口共用启动锁，拒绝重复定位。`stop` 和规划取消都**不是机器人急停**。连接与运行状态以当前会话为准。
@@ -669,7 +669,7 @@ Web 按“定位 / 全局规划 / 局部规划”显示，不绑定算法名称�
 
 ### 已验证与尚未验证
 
-2026-09-24 的隔离离线验收已通过：原生 PCT → 原生 SCAN → 局部曲线显示，以及取消、定位失效撤销、恢复后不复活旧任务。测试用的是原始 PCD 局部点集和理想模拟位姿，私有 Zenoh 图、无 SDK、无运动输出。证据：[离线接线验收报告](/home/dndx/d1max_nav_ws/log/offline_live_chain_smoke/20260924_140833_d53c3cdc/report.json)。
+2026-09-24 的隔离离线验收已通过：原生 PCT → 原生 SCAN → 局部曲线显示，以及取消、定位失效撤销、恢复后不复活旧任务。测试用的是原始 PCD 局部点集和理想模拟位姿，私有 Zenoh 图、无 SDK、无运动输出。证据：[离线接线验收报告](/home/dndx/d1max/nav_ws/log/offline_live_chain_smoke/20260924_140833_d53c3cdc/report.json)。
 
 **这不代表实机定位、动态避障、楼梯局部规划或运动执行已验收。** 本次实机检查曾遇到前雷达 IMU 的 55–80 ms 间断，原 50 ms 硬限反复触发重置。后续按用户要求改为下述短缺口降级策略；真正的长断流或状态故障仍须恢复后重新给初值。双雷达合并点云的射线起点近似、地面映射误差与机身包络也仍需实机验证；本入口没有给运动控制授权。
 
@@ -688,9 +688,9 @@ Web 按“定位 / 全局规划 / 局部规划”显示，不绑定算法名称�
 
 只读 NX UDP / 本地 ROS / PC 对照进一步发现，一次 PC 的 75 ms 缺口内，NX UDP 与本地 ROS 都有真实样本；另一次直连与中继的共同稳定窗口内，中继少收到 17 个时间戳。说明至少部分缺口发生于 NX ROS 到 PC 接收之间，但探针启动批量到达也有影响，不能把所有丢帧都归罪某个队列。此次容错修复不等于已消除上游丢帧，未更改驱动或网络配置。
 
-证据：[修复前数据链路采样](/home/dndx/d1max_nav_ws/log/live_planning/20260924_170806_90499aae/input_timing_before.json)、[真实 80 ms 缺口采样](/home/dndx/d1max_nav_ws/log/live_planning/20260924_172732_2cde65c4/input_timing_after.json)、[NX 被动采样](/home/dndx/d1max_nav_ws/log/live_planning/20260924_172732_2cde65c4/nx_imu_probe.json)。
+证据：[修复前数据链路采样](/home/dndx/d1max/nav_ws/log/live_planning/20260924_170806_90499aae/input_timing_before.json)、[真实 80 ms 缺口采样](/home/dndx/d1max/nav_ws/log/live_planning/20260924_172732_2cde65c4/input_timing_after.json)、[NX 被动采样](/home/dndx/d1max/nav_ws/log/live_planning/20260924_172732_2cde65c4/nx_imu_probe.json)。
 
-验证：164 项定位 Python 测试、398 项规划/预处理测试、42 项 Qt/RViz 测试通过。[隔离状态链路](/home/dndx/d1max_nav_ws/log/offline_live_view_smoke/20260924_172523_0779765b/report.json)21 项检查、[原生全局到局部接线](/home/dndx/d1max_nav_ws/log/offline_live_chain_smoke/20260924_172653_a3de3d0a/report.json)18 项检查通过，均无机器人上联、无 SDK、无运动发布；没有把模拟定位结果算作实机定位通过。
+验证：164 项定位 Python 测试、398 项规划/预处理测试、42 项 Qt/RViz 测试通过。[隔离状态链路](/home/dndx/d1max/nav_ws/log/offline_live_view_smoke/20260924_172523_0779765b/report.json)21 项检查、[原生全局到局部接线](/home/dndx/d1max/nav_ws/log/offline_live_chain_smoke/20260924_172653_a3de3d0a/report.json)18 项检查通过，均无机器人上联、无 SDK、无运动发布；没有把模拟定位结果算作实机定位通过。
 
 短缺口修复追加验证：179 项定位 Python、401 项规划/预处理、13 项 Web 后端测试通过；前端新增的 7 项缺口门控与 5 项真实 IKFoM 积分测试覆盖 50/80/100 ms、硬限拒绝、连续帧裁剪、同轮次恢复、协方差增加及普通建图默认不启用。用户关闭 RViz 后保持定位停止，仅刷新 Web；下一次启动读取新配置。这是软件回归，尚未重新进行实机运动精度验收。
 
@@ -710,8 +710,8 @@ Web 按“定位 / 全局规划 / 局部规划”显示，不绑定算法名称�
 
 本轮断开实机后只做软件与隔离 ROS 回归；重新连接后仍须核验输出连续性和规划，不把离线验证当运动验收。
 定位 Python 199 项、Qt/RViz 44 项（含测试包装）及 Web 13 项检查通过。
-[目标编辑隔离验收](/home/dndx/d1max_nav_ws/log/offline_live_view_smoke/20260924_180831_8dd17e5c/report.json)验证 26 项，
-[真实地图图层节点验收](/home/dndx/d1max_nav_ws/log/offline_live_map_layers_smoke/20260924_181202_16c134ac/report.json)
+[目标编辑隔离验收](/home/dndx/d1max/nav_ws/log/offline_live_view_smoke/20260924_180831_8dd17e5c/report.json)验证 26 项，
+[真实地图图层节点验收](/home/dndx/d1max/nav_ws/log/offline_live_map_layers_smoke/20260924_181202_16c134ac/report.json)
 实际发布 48907 个可通行单元及 21286 个阻塞单元，未支持的反向估计单元省略；两个测试均无机器人上联、无运动发布，所有自建进程已退出。
 
 ### 2026-09-24 工程优化：有界计算与可靠退出
@@ -738,10 +738,10 @@ SHA 校验改为分块流式读取，校验值保持一致；上表临时分配�
 
 证据与复现入口：
 
-- [点云前后对照基准](/home/dndx/d1max_nav_ws/log/live_cloud_bridge_benchmark/20260924/before_after_ros.json)：`tools/benchmark/benchmark_live_cloud_bridge.py`，不创建 ROS 节点。
-- [流式校验基准](/home/dndx/d1max_nav_ws/log/engineering_optimization_20260924/startup_hash.json)：`tools/benchmark/benchmark_live_startup.py`，只读地图。
-- [最终离线全链路验收](/home/dndx/d1max_nav_ws/log/offline_live_chain_smoke/20260924_150936_bcfa1a9d/report.json)：`test/offline_live_chain_smoke.py`，私有 Domain 224 / Zenoh 17467，无机器人上联。
-- [状态界面 ROS 验收](/home/dndx/d1max_nav_ws/log/offline_live_view_smoke/20260924_150222_792704c5/report.json)：包含迟到状态拒绝与干净退出。
+- [点云前后对照基准](/home/dndx/d1max/nav_ws/log/live_cloud_bridge_benchmark/20260924/before_after_ros.json)：`tools/benchmark/benchmark_live_cloud_bridge.py`，不创建 ROS 节点。
+- [流式校验基准](/home/dndx/d1max/nav_ws/log/engineering_optimization_20260924/startup_hash.json)：`tools/benchmark/benchmark_live_startup.py`，只读地图。
+- [最终离线全链路验收](/home/dndx/d1max/nav_ws/log/offline_live_chain_smoke/20260924_150936_bcfa1a9d/report.json)：`test/offline_live_chain_smoke.py`，私有 Domain 224 / Zenoh 17467，无机器人上联。
+- [状态界面 ROS 验收](/home/dndx/d1max/nav_ws/log/offline_live_view_smoke/20260924_150222_792704c5/report.json)：包含迟到状态拒绝与干净退出。
 
 会话的 `runtime_status.json` 保存退出原因和清理证据；`global_status.json` 记录是否等待旧工作进程回收；`scan_bridge_status` 记录处理耗时、队列等待和丢弃原因。328 项规划/预处理单测、21 项 Web 后端测试、4 项前端门控测试通过，前端构建通过。实机 IMU 连续性、定位质量、动态环境与运动执行仍须另行验收。
 
@@ -791,10 +791,10 @@ RViz 2D Goal Pose + map系机身里程计
 ## 启停和观察
 
 ```bash
-/home/dndx/d1max_nav_ws/scripts/planning/start_pct_scan.sh start
-/home/dndx/d1max_nav_ws/scripts/planning/start_pct_scan.sh status
-/home/dndx/d1max_nav_ws/scripts/planning/start_pct_scan.sh cancel
-/home/dndx/d1max_nav_ws/scripts/planning/start_pct_scan.sh stop
+/home/dndx/d1max/nav_ws/scripts/planning/start_pct_scan.sh start
+/home/dndx/d1max/nav_ws/scripts/planning/start_pct_scan.sh status
+/home/dndx/d1max/nav_ws/scripts/planning/start_pct_scan.sh cancel
+/home/dndx/d1max/nav_ws/scripts/planning/start_pct_scan.sh stop
 ```
 
 启动会打开 RViz；`--headless` 不打开窗口。在 RViz 顶部 **2D Goal Pose** 点选目标，话题固定为 `/d1max/pct_scan/goal`。蓝色是 PCT 地面路线，SCAN marker 是局部优化结果，橙色箭头是**模拟机身**，橙色细线是保留的模拟行走轨迹。不要将其理解为真实定位结果。关闭 RViz 会结束本次受管会话；重复启动被拒绝，停止只清理本包拥有的进程。
@@ -829,8 +829,8 @@ PCT 路径 Z 是地面；SCAN 以 `body_height=0.55` 转成机身轨迹。全局
 先启动全新 `--headless` 会话，再执行：
 
 ```bash
-source '/home/dndx/智元四足机器人D1 Max二次开发文档资料包v0.1.0/d1max_ros2/d1max_ros2_env.sh'
-source /home/dndx/d1max_nav_ws/install/setup.bash
+source '/home/dndx/d1max/platform/d1max_ros2/d1max_ros2_env.sh'
+source /home/dndx/d1max/nav_ws/install/setup.bash
 ros2 run d1max_pct_scan pct_scan_verify --case full
 ```
 
@@ -859,9 +859,9 @@ ros2 run d1max_pct_scan pct_scan_verify --case smoke \
 
 到点报告与轨迹图：
 
-- [18 m 到点原始报告](/home/dndx/d1max_nav_ws/log/pct_scan/20260921_220131_a1a853dabec2/acceptance_smoke.json)
-- [全局路线 / 实际模拟轨迹叠加图](/home/dndx/d1max_nav_ws/log/pct_scan/20260921_220131_a1a853dabec2/acceptance_smoke.png)
-- [独立完整安全回归报告](/home/dndx/d1max_nav_ws/log/pct_scan/20260921_220012_935ea979ecdd/acceptance_full.json)
+- [18 m 到点原始报告](/home/dndx/d1max/nav_ws/log/pct_scan/20260921_220131_a1a853dabec2/acceptance_smoke.json)
+- [全局路线 / 实际模拟轨迹叠加图](/home/dndx/d1max/nav_ws/log/pct_scan/20260921_220131_a1a853dabec2/acceptance_smoke.png)
+- [独立完整安全回归报告](/home/dndx/d1max/nav_ws/log/pct_scan/20260921_220012_935ea979ecdd/acceptance_full.json)
 
 安全回归中，断流至检测到停车约 0.589 s，注入障碍至检测到停车约 0.193 s；这是离线状态采样观测值，含采样延迟，不是实机制动时间保证。验证结束会取消任务、恢复模拟传感器、清除模拟障碍；保留 RViz 和历史轨迹供观察。没有连接 SDK，没有发送实机运动指令。
 

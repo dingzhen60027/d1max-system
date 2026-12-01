@@ -53,6 +53,54 @@ def scan_map_cadence(parameters):
     return result
 
 
+def reference_window_m(parameters, max_speed, freshness_s):
+    """Route window the reference manager hands SCAN, from SCAN's own needs.
+
+    SCAN aims `fsm.planning_horizon` ahead. If that point is blocked it takes
+    the first free point up to `fsm.reference_target_forward_margin` past it,
+    after `fsm.reference_target_exit_margin` of free route, so it can plan the
+    detour AROUND an obstacle. That needs route that far ahead of the robot,
+    still present after the robot has advanced between refreshes
+    (RollingReferencePolicy step/interval) on a state up to `freshness_s` old.
+    A window equal to the horizon left nothing to search: in the 2026-11-24
+    field test every blocked target (284) was pulled in front of the obstacle,
+    none past it, and detours started only 0.6-2.9 m away.
+    """
+    from .rolling_reference_policy import RollingReferencePolicy
+    policy=RollingReferencePolicy()
+    values=[parameters.get(key) for key in ('fsm.planning_horizon',
+        'fsm.reference_target_forward_margin','fsm.reference_target_exit_margin')]
+    if (any(type(v) not in (int,float) or not math.isfinite(v) or v<0. for v in values)
+            or values[0]<=0. or any(type(v) not in (int,float) or not math.isfinite(v) or v<=0.
+                                    for v in (max_speed,freshness_s))):
+        raise ValueError('invalid_reference_window_inputs')
+    horizon,forward,exit_margin=map(float,values)
+    refresh_lag=policy.advance_m+float(max_speed)*(policy.minimum_interval_s+float(freshness_s))
+    window=round(horizon+forward+exit_margin+refresh_lag,3)
+    half_map=min(float(parameters['grid_map.sliding_map_size_x']),
+                 float(parameters['grid_map.sliding_map_size_y']))/2.
+    if window>half_map:
+        raise ValueError('reference_window_exceeds_local_map')
+    return window
+
+
+def planning_dynamics(parameters, max_speed, max_acceleration):
+    """Split the hard dynamic caps from the optimizer's target.
+
+    `manager.*` (hard feasibility checks), the tracker and the writer keep the
+    configured caps. The B-spline optimizer only penalizes excess speed softly,
+    so aiming exactly at the cap makes near-cap curves fail the strict checks.
+    `planning_dynamics_ratio` (session policy in the SCAN template, popped
+    here) sets the optimizer's target as a fraction of each cap.
+    """
+    ratio=parameters.pop('planning_dynamics_ratio',1.)
+    if type(ratio) not in (int,float) or not math.isfinite(ratio) or not .5<=ratio<=1.:
+        raise ValueError('invalid_planning_dynamics_ratio')
+    ratio=float(ratio)
+    return ratio,{'manager.max_vel':max_speed,'optimization.max_vel':max_speed*ratio,
+        'manager.max_acc':max_acceleration,'optimization.max_acc':max_acceleration*ratio}
+
+
 def prepare(output, *, map_directory=None, transport_mode='isolated_mock',
             session_id=None, expected_sdk_session='', acceptance_record='',purpose='execution',
             planning_scope='navigation'):
@@ -167,7 +215,7 @@ def prepare(output, *, map_directory=None, transport_mode='isolated_mock',
         physical_acceptance_record=str(Path(acceptance_record).resolve()) if acceptance_record and not runtime_profile else '',
         runtime_motion_profile=str(Path(acceptance_record).resolve()) if runtime_profile else '',
         motion_parameter_basis=motion_parameter_basis,
-        expected_sdk_session=sdk_session,map_pcd=manifest['source_path'],
+        expected_sdk_session=sdk_session,map_pcd=str(Path(manifest['source_path']).resolve(strict=True)),
         max_speed_mps=max_speed,max_yaw_radps=max_yaw,
         kinematic_profile=tracking['kinematic_profile'],motion_model=tracking['motion_model'],
         body_heading_policy=tracking['heading_policy'],tracking_profile_source=str(tracking_path),
@@ -315,6 +363,8 @@ def prepare(output, *, map_directory=None, transport_mode='isolated_mock',
     # change. One padded XY kernel serves candidate and current-curve checks.
     planar_clearance=scan.pop('planar_clearance_m',0.)
     stair_clearance=scan.pop('stair_planar_clearance_m',None)
+    planning_ratio,dynamics=planning_dynamics(scan,max_speed,tracking['max_acceleration_mps2'])
+    session['scan_planning_dynamics_ratio']=planning_ratio
     robot_parameters=scan_robot_parameters(profile,strict_layer_available=False,
         planar_clearance_m=planar_clearance,stair_planar_clearance_m=stair_clearance)
     session['scan_planar_clearance_m']=float(planar_clearance)
@@ -324,9 +374,12 @@ def prepare(output, *, map_directory=None, transport_mode='isolated_mock',
     horizon=float(scan['fsm.planning_horizon'])
     if not math.isfinite(horizon) or horizon!=float(scan['manager.planning_horizon']):
         raise ValueError('local_reference_and_solver_horizon_mismatch')
+    reference_freshness_s=.4
+    window=reference_window_m(scan,max_speed,reference_freshness_s)
     session['local_planning_window']=dict(
         size_m=[scan['grid_map.sliding_map_size_'+axis] for axis in ('x','y','z')],
-        resolution_m=scan['grid_map.resolution'],reference_horizon_m=horizon,
+        resolution_m=scan['grid_map.resolution'],reference_horizon_m=window,
+        target_horizon_m=horizon,
         integration_rate_hz=map_cadence['grid_map.integration_rate_hz'],
         visualization_rate_hz=map_cadence['grid_map.visualization_rate_hz'])
     session['local_pipeline_contract']='local_executor_v1'
@@ -334,9 +387,9 @@ def prepare(output, *, map_directory=None, transport_mode='isolated_mock',
         execution_purpose=purpose,
         execution_mode_policy=policy.execution_mode_policy,
         local_state_enabled=True,async_support_preparation=True,geometry_owner='local_executor',
-        body_height_calibration_id=calibration,freshness_s=.4,transport_mode=transport_mode,
+        body_height_calibration_id=calibration,freshness_s=reference_freshness_s,transport_mode=transport_mode,
         map_evidence_max_age_s=session['perception_timeout_s'],
-        reference_horizon_m=horizon,floor_id=floor,
+        reference_horizon_m=window,solver_horizon_m=horizon,floor_id=floor,
         planning_manifest=session['planning_manifest'],
         **route_provenance(session))
     yaml_parameters(directory/'reference.yaml',ref)
@@ -364,8 +417,7 @@ def prepare(output, *, map_directory=None, transport_mode='isolated_mock',
         # actual body. Match the sender's XY/Z correspondence before Native
         # performs its unchanged collision-checked connector search.
         'fsm.reference_start_tolerance':NATIVE_START_DISTANCE_M,
-        'manager.max_vel':max_speed,'optimization.max_vel':max_speed,
-        'manager.max_acc':tracking['max_acceleration_mps2'],'optimization.max_acc':tracking['max_acceleration_mps2'],
+        **dynamics,
         # Scheduling reserve uses the same command-shaping parameter as the
         # follower; this is not a second braking/collision authorization.
         'fsm.continuation_max_jerk':tracking['max_jerk_mps3'],
@@ -401,6 +453,10 @@ def prepare(output, *, map_directory=None, transport_mode='isolated_mock',
         max_speed=max_speed,max_yaw_rate=max_yaw,max_acceleration=tracking['max_acceleration_mps2'],
         max_yaw_acceleration=tracking['max_yaw_acceleration_radps2'],
         max_jerk=tracking['max_jerk_mps3'],max_yaw_jerk=tracking['max_yaw_jerk_radps3'],
+        # A blocked-ahead prefix stops this far short of the obstacle: SCAN's
+        # own optimizer clearance, so a replacement can still start there and
+        # the obstacle stays observable (and clearable) by the sensors.
+        collision_prefix_standoff_m=float(scan['optimization.dist0']),
         command_pipeline_bound_s=.1 if planning_only else session['execution_timing']['command_pipeline_bound_s'],
         writer_period_s=.05 if planning_only else session['execution_timing']['writer_period_s'],
         odom_timeout=.4,task_timeout=.75,trajectory_timeout=2.,goal_tolerance=.20,goal_height_tolerance=.15,
@@ -578,6 +634,8 @@ def validate_tracking_parameters(directory,session):
         raise ValueError('inconsistent_native_tracking_heading_contract')
     if scan.get('fsm.continuation_max_jerk')!=tracking['max_jerk_mps3']:
         raise ValueError('inconsistent_continuation_scheduling_profile')
+    if tracker.get('collision_prefix_standoff_m')!=scan.get('optimization.dist0'):
+        raise ValueError('inconsistent_collision_prefix_standoff')
     if params('bt.yaml').get('command_pipeline_bound_s')!=expected['command_pipeline_bound_s']:
         raise ValueError('inconsistent_execution_command_pipeline_budget')
 

@@ -383,3 +383,12 @@ def test_old_progress_recovery_never_bypasses_current_candidate_correspondence(c
         ref.prepare_reanchor(local,current_source_ns=local.body.source_ns,
             now_monotonic=local.received_monotonic)
     assert ref.anchor.revision==1 and ref._progress is None
+
+
+def test_progress_reports_signed_cross_track_for_drift_diagnostics():
+    # + left of the route direction, - right; the unsigned value is unchanged.
+    for y, sign in ((.05, 1.), (-.05, -1.)):
+        ref = reference()
+        progress = project(ref, observation(y=y))
+        assert progress.cross_track_signed_m == pytest.approx(sign*.05)
+        assert progress.cross_track_m == pytest.approx(.05)

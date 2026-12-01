@@ -22,7 +22,7 @@ else
 fi
 
 export D1MAX_PROJECT_ROOT="$PROJECT_ROOT"
-export D1MAX_NAV_ROOT="${D1MAX_NAV_ROOT:-/home/dndx/d1max_nav_ws}"
+export D1MAX_NAV_ROOT="${D1MAX_NAV_ROOT:-/home/dndx/d1max/nav_ws}"
 export D1MAX_MAPS_ROOT="${D1MAX_MAPS_ROOT:-$D1MAX_NAV_ROOT/maps}"
 
 echo "=========================================="

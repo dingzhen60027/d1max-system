@@ -2753,6 +2753,70 @@ TEST(TrackerStairSteering, DecoderRetainsFiniteGeometryWithoutChangingObservatio
   EXPECT_TRUE(malformed.steering_surfaces.empty());
 }
 
+TEST(TrackerStairSteering, ExecutablePrefixClampsModeledFlightPreviewInBothDirections) {
+ const auto c=stairSteeringConfig();
+ for(double grade:{-.3,.3}) {
+  auto t=stairSteeringCurve(grade);auto support=supportEvidence(stairSteeringWire(-1.,6.,grade));
+  auto body=stairSteeringOdom(t);auto goal=task();goal.goal={7.,0.,.55+7.*grade};TrackerCore core(c);
+  ASSERT_TRUE(core.receiveOdom(body,100.,10.));
+  ASSERT_TRUE(core.admitRevision(goal,t,support,100.,10.,true))<<core.candidateReason();
+  core.recordAppliedOutput(.2,0.,0.,100.,10.);
+  ASSERT_TRUE(core.setCollisionPrefix(1.5)); // 0.30 horizontal metres on this exact spline.
+  const auto out=core.step(100.05,10.05,true);const auto& d=core.controlDiagnostic();
+  EXPECT_GT(out.forward,0.);EXPECT_DOUBLE_EQ(out.lateral,0.);EXPECT_FALSE(out.finished);
+  EXPECT_NEAR(core.collisionPrefixEndHorizontal(),.3,1e-8);
+  EXPECT_LE(d.steering_preview_distance,.3+1e-8);
+  EXPECT_EQ(d.steering_curvature_source,"accepted_stair_flight_preview");
+  EXPECT_FALSE(d.final_endpoint);
+  ASSERT_TRUE(core.setCollisionPrefix(std::nullopt));
+  auto next=body;next.stamp=next.posterior_stamp=next.imu_stamp=100.1;
+  ASSERT_TRUE(core.receiveOdom(next,100.1,10.1));core.refreshTaskLease(10.1);
+  EXPECT_GT(core.step(100.1,10.1,true).forward,0.);
+  EXPECT_GT(core.controlDiagnostic().steering_preview_distance,.3);
+ }
+}
+
+TEST(TrackerStairSteering, CommandDrivenPrefixStopsAndResumesSmoothlyOnUpAndDownFlights) {
+ for(const double grade:{-.3,.3}) {
+  SCOPED_TRACE(grade);auto c=stairSteeringConfig();
+  c.forward_response={c.max_speed,.31328213472822414,.40,.10};
+  c.yaw_response={c.max_yaw_rate,.20,.30,.20};
+  auto trajectory=stairSteeringCurve(grade);auto support=supportEvidence(stairSteeringWire(-1.,6.,grade));
+  auto state=stairSteeringOdom(trajectory);auto goal=task();goal.goal={7.,0.,.55+7.*grade};TrackerCore core(c);
+  ASSERT_TRUE(core.receiveOdom(state,100.,10.));
+  ASSERT_TRUE(core.admitRevision(goal,trajectory,support,100.,10.,true))<<core.candidateReason();
+  core.recordAppliedOutput(.2,0.,0.,100.,10.);ASSERT_TRUE(core.setCollisionPrefix(4.));
+  const double end=core.collisionPrefixEndHorizontal();double x=0.,speed=.2,acceleration=0.,input_rate=0.;
+  double peak_acceleration=0.,peak_jerk=0.;bool stopped=false;unsigned i=0;
+  const auto step=[&](unsigned tick,bool bounded) {
+    x+=speed*.05;const double now=100.+tick*.05;
+    auto body=odom(now,x,.55+grade*x);body.velocity_in_frame={speed,0.,grade*speed};body.planar_speed=speed;
+    EXPECT_TRUE(core.receiveOdom(body,now,now-90.));core.refreshTaskLease(now-90.);
+    const auto out=core.step(now,now-90.,true);
+    const double next_acceleration=(out.forward-speed)/.05;
+    const double next_rate=(c.forward_response.map(out.forward)-c.forward_response.map(speed))/.05;
+    peak_acceleration=std::max(peak_acceleration,std::abs(next_acceleration));
+    peak_jerk=std::max(peak_jerk,std::abs(next_acceleration-acceleration)/.05);
+    EXPECT_LE(std::abs(next_acceleration),c.max_acceleration+1e-8);
+    EXPECT_LE(std::abs(next_acceleration-acceleration),c.max_jerk*.05+1e-8);
+    EXPECT_LE(std::abs(next_rate),c.max_input_rate+1e-8);
+    EXPECT_LE(std::abs(next_rate-input_rate),c.max_input_acceleration*.05+1e-8);
+    EXPECT_DOUBLE_EQ(out.lateral,0.);EXPECT_FALSE(out.finished);EXPECT_TRUE(core.active());
+    if(bounded){EXPECT_LE(x,end+1e-8);}
+    acceleration=next_acceleration;input_rate=next_rate;speed=out.forward;
+  };
+  for(i=1;i<=400;++i) {
+    step(i,true);if(i>30&&speed<.0001){stopped=true;break;}
+  }
+  EXPECT_TRUE(stopped);EXPECT_LE(x,end+1e-8);EXPECT_EQ(core.trajectoryId(),trajectory.id);
+  ASSERT_TRUE(core.setCollisionPrefix(std::nullopt));
+  for(unsigned j=1;j<=30;++j)step(i+j,false);
+  EXPECT_GT(speed,.10);
+  RecordProperty(grade<0.?"down_max_acceleration":"up_max_acceleration",std::to_string(peak_acceleration));
+  RecordProperty(grade<0.?"down_max_jerk":"up_max_jerk",std::to_string(peak_jerk));
+ }
+}
+
 TEST(TrackerStairSteering, FiniteXYZAssociationDistinguishesFloorsAndRespectsLandingBoundary) {
   auto wire=stairSteeringWire();auto landing=wire.stair_model_surfaces[0];
   landing.surface_id="landing";landing.kind="landing";landing.support_grade=0.;

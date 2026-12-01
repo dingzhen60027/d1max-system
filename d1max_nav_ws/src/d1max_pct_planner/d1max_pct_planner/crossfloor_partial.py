@@ -145,9 +145,10 @@ def _check_profile(points, layers, edges, settings, direction):
         scope='selected_stair_subroute_not_complete_floor_transition')
 
 
-def plan_partial_stair(tomogram, settings, start, goal, start_layer, goal_layer, *, resources):
+def plan_partial_stair(tomogram, settings, start, goal, start_layer, goal_layer, *, resources,
+                       regions=None, prepared_legs=None):
     """Plan exact selected endpoints, using the existing three native resources."""
-    first, last = endpoint_region(start, settings), endpoint_region(goal, settings)
+    first, last = regions or (endpoint_region(start, settings), endpoint_region(goal, settings))
     direction = _direction(first, last, start, goal)
     if direction == 'upper_to_lower':
         # Match the established complete stair coordinator: a static path is
@@ -155,7 +156,8 @@ def plan_partial_stair(tomogram, settings, start, goal, start_layer, goal_layer,
         # slice search/GPMP tie breaks are directional; do not invent a second
         # geometry, change support or drop checks just for descent.
         result = plan_partial_stair(tomogram, settings, goal, start, goal_layer, start_layer,
-                                    resources=resources)
+                                    resources=resources, regions=(last, first),
+                                    prepared_legs=prepared_legs)
         count = len(result['path_xyz'])
         for key in ('path_xyz', 'layer_ids', 'source_layer_ids', 'edge_legs'):
             result[key] = result[key][::-1]
@@ -188,7 +190,9 @@ def plan_partial_stair(tomogram, settings, start, goal, start_layer, goal_layer,
         resource_name = 'stair_lower' if name == 'stair_landing' else name
         try:
             masked, route = resources(resource_name, settings)
-            raw = route.plan(begin['xyz'], end['xyz'], begin['layer_id'], end['layer_id'])
+            raw = (prepared_legs or {}).get((name, begin_name, end_name))
+            if raw is None:
+                raw = route.plan(begin['xyz'], end['xyz'], begin['layer_id'], end['layer_id'])
         except Exception as exc:
             raise CrossfloorError('segment_planning_failed', f'Native PCT failed on {name}',
                 cause_code=getattr(exc, 'code', type(exc).__name__), cause=str(exc),

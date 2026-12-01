@@ -204,6 +204,8 @@ public:
   bool keepPendingSpliceForOrdinaryReplan(){return pending_splice_;}
   bool require_schema_v2_=false;
   bool force_visible_side_target_=false, blocked_entry_replan_pending_=false;
+  bool prefer_forward_entry_recovery_=false;
+  std::optional<std::pair<ew::ExecutionVersion,std::int64_t>> collision_replan_incumbent_;
   d1max_planning_interfaces::msg::ReferencePath reference_metadata_;
   std::optional<int> tracking_progress_;
   std::shared_ptr<PassiveExecutionLedger> execution_validator_;

@@ -1,5 +1,5 @@
-input: /home/dndx/d1max_nav_ws/maps/processed/sc_pgo_20260919_ground_20260921/global_path_reachable
-output: /home/dndx/d1max_nav_ws/maps/processed/sc_pgo_20260919_ground_20260921/global_path_smooth
+input: /home/dndx/d1max/nav_ws/maps/processed/sc_pgo_20260919_ground_20260921/global_path_reachable
+output: /home/dndx/d1max/nav_ws/maps/processed/sc_pgo_20260919_ground_20260921/global_path_smooth
 control_spacing_m: 0.40
 sample_spacing_m: 0.04
 iterations: 350

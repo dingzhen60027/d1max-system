@@ -14,6 +14,7 @@ import tempfile
 
 HARNESS = r'''
 #include <plan_manage/input_contract.hpp>
+#include <plan_manage/forward_motion_boundary.hpp>
 #include <algorithm>
 #include <cstdint>
 #include <iostream>
@@ -62,6 +63,7 @@ struct Manager {
   struct Map {double getResolution() const{return .08;}};
   std::shared_ptr<Map> grid_map_=std::make_shared<Map>();
   LocalTrajData local_data_; int global_calls=0;
+  struct {double max_vel_=.3,max_acc_=.35,cruise_vel_=.27,cruise_acc_=.315;} pp_;
   std::optional<Splice> planned;void setPlannedSplice(std::optional<Splice> p){planned=std::move(p);}
   std::optional<MeasuredBodyPose> measured_body;Eigen::Vector3d measured_velocity;
   void setMeasuredBodyPose(const MeasuredBodyPose& p,const std::string&,double){measured_body=p;}
@@ -286,7 +288,8 @@ int main() {
       "execution_handoff_uses_committed_ledger_not_latest_candidate");
     f.go2_execution_frozen_=true;f.planFromCurrentTraj();
     expect(f.solved_velocity.isApprox(Eigen::Vector3d(.12,.03,0.))&&
-      f.solved_acceleration.isApprox(Eigen::Vector3d(.02,0.,0.)),
+      f.solved_acceleration.isApprox(scan_planner::continuationAcceleration(
+        Eigen::Vector3d(.12,.03,0.),Eigen::Vector3d(.02,0.,0.),f.planner_manager_->pp_.max_acc_)),
       "obsolete_frozen_flag_cannot_override_formal_committed_boundary");
     f.execution_validator_->value.reset();f.planFromCurrentTraj();
     expect(measured(f),"missing_committed_proof_keeps_real_measured_boundary");
@@ -322,13 +325,26 @@ int main() {
     f.setStartStateFromOdomOrCurrentTraj();
     expect(!f.planner_manager_->planned&&measured(f),
       "deferred_actual_body_reseed_uses_latest_acquired_position_and_velocity");
-    // committedBoundary's production contract retains CURRENT measured v;
-    // acceleration is allowed only when it came from that exact source stamp.
-    f.execution_validator_->value=FSM::Validator::Boundary{f.odom_vel_,{.01,0.,0.}};
+    // committedBoundary's production contract retains CURRENT measured v.
+    // Its acceleration (same-source report, else the committed curve's plan)
+    // continues only as speed-up along that measured velocity: no lateral
+    // term, no carried braking, and nothing near rest.
+    const Eigen::Vector3d along=f.odom_vel_.normalized();
+    const Eigen::Vector3d side(-along.y(),along.x(),0.);
+    f.execution_validator_->value=FSM::Validator::Boundary{f.odom_vel_,.04*along+.03*side};
     f.setStartStateFromOdomOrCurrentTraj();
     expect(!f.planner_manager_->planned&&f.start_pt_.isApprox(f.odom_pos_)&&
-      f.start_vel_.isApprox(f.odom_vel_)&&f.start_acc_.isApprox(Eigen::Vector3d(.01,0.,0.)),
-      "forced_actual_seed_can_keep_only_same_source_measured_acceleration");
+      f.start_vel_.isApprox(f.odom_vel_)&&(f.start_acc_-.04*along).norm()<1e-12,
+      "forced_actual_seed_continues_only_forward_speed_up_of_committed_boundary");
+    f.execution_validator_->value=FSM::Validator::Boundary{f.odom_vel_,-.2*along};
+    f.setStartStateFromOdomOrCurrentTraj();
+    expect(f.start_vel_.isApprox(f.odom_vel_)&&f.start_acc_.isZero(),
+      "planned_braking_is_not_carried_into_the_measured_start");
+    const Eigen::Vector3d moving=f.odom_vel_;f.odom_vel_=.02*along;
+    f.execution_validator_->value=FSM::Validator::Boundary{f.odom_vel_,.04*along};
+    f.setStartStateFromOdomOrCurrentTraj();
+    expect(f.start_acc_.isZero(),"near_rest_start_carries_no_acceleration");
+    f.odom_vel_=moving;f.execution_validator_->value.reset();
     f.actual_body_seed_request_.reset();f.planFromCurrentTraj();
     expect(!f.planner_manager_->planned&&f.solved_position.isApprox(f.odom_pos_)&&
       f.solved_velocity.isApprox(f.odom_vel_),

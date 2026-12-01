@@ -102,7 +102,7 @@ def main():
         config['timing'].update(prepare_timeout_sec=5, sensor_timeout_sec=3, finalize_timeout_sec=5)
         config['storage'].update(cache_size_mib=1, split_size_mib=10)
         (root / 'recording.yaml').write_text(yaml.safe_dump(config))
-        recorder = BagRecorder(APP, project, Path('/home/dndx/d1max_nav_ws'), root / 'runtime', root / 'bags')
+        recorder = BagRecorder(APP, project, Path('/home/dndx/d1max/nav_ws'), root / 'runtime', root / 'bags')
         recorder.config = lambda: config
         library = BagLibrary([root / 'bags'], root / 'catalog', recorder.active_path)
 
@@ -136,7 +136,7 @@ def main():
         # Web process recreation: recover the same worker, do not create another.
         recorder.start('QA recover close', ['core'])
         until(lambda: recorder.snapshot()['status'] == 'recording', 15)
-        replacement = BagRecorder(APP, project, Path('/home/dndx/d1max_nav_ws'), root / 'runtime', root / 'bags')
+        replacement = BagRecorder(APP, project, Path('/home/dndx/d1max/nav_ws'), root / 'runtime', root / 'bags')
         replacement.config = lambda: config
         replacement.recover()
         assert replacement.snapshot()['busy']

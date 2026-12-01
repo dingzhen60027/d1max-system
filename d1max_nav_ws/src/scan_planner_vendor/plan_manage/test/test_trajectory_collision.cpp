@@ -13,6 +13,51 @@ static scan_planner::MeasuredBodyPose bodyAt(scan_planner::UniformBspline &curve
   return {curve.evaluateDeBoorT(0.),Eigen::Quaterniond(Eigen::AngleAxisd(yaw,Eigen::Vector3d::UnitZ())),10.,"map"};
 }
 
+TEST(TrajectoryCollision, EntryFactsReuseFirstQueryAndNeverCallUnknownOrBudgetAClearBody) {
+  for(bool lattice:{false,true})for(int state:{0,1,2,-1}) {
+    SCOPED_TRACE(lattice);
+    SCOPED_TRACE(state);auto curve=line();auto body=bodyAt(curve,1.);
+    scan_planner::SplineHeadingContract heading;heading.measured_heading_enabled=lattice;
+    heading.measured_yaw=0.;scan_planner::CurveCheckPrefix facts;
+    scan_planner::CurveCheckCompletion completion;std::size_t count=0;
+    EXPECT_FALSE(scan_planner::wholeCurveCollisionFree(curve,.05,.55,
+      [&](const auto&,double){return ++count==1?state:1;},body,"map",10.,.4,50000,0.,0.,heading,0.,
+      scan_planner::MeasuredConnectionPolicy::CandidateAdmission,.15,&completion,
+      std::numeric_limits<double>::infinity(),{},false,&facts));
+    EXPECT_TRUE(facts.actual_body_checked);EXPECT_EQ(facts.actual_body_clear,state==0);
+    EXPECT_EQ(count,state==0?2U:1U); // No second diagnostic collision scan.
+    EXPECT_FALSE(facts.entry_clear);
+    if(state==0||state==1) {
+      EXPECT_EQ(completion,scan_planner::CurveCheckCompletion::Blocked);
+      EXPECT_EQ(facts.first_blocked_phase,scan_planner::CurveCheckPhase::Entry);
+    } else EXPECT_EQ(facts.first_blocked_phase,scan_planner::CurveCheckPhase::None);
+  }
+  auto curve=line();auto body=bodyAt(curve);scan_planner::CurveCheckPrefix facts;
+  scan_planner::CurveCheckCompletion completion;unsigned queries=0;
+  EXPECT_FALSE(scan_planner::wholeCurveCollisionFree(curve,.05,.55,
+    [&](const auto&,double){++queries;return 0;},body,"map",10.,.4,1,0.,0.,{},0.,
+    scan_planner::MeasuredConnectionPolicy::CandidateAdmission,.15,&completion,
+    std::numeric_limits<double>::infinity(),{},false,&facts));
+  EXPECT_EQ(queries,0U);EXPECT_FALSE(facts.actual_body_checked);
+  EXPECT_EQ(completion,scan_planner::CurveCheckCompletion::BudgetExhausted);
+}
+
+TEST(TrajectoryCollision, FuturePlannedEntryIsNotAnActualBodyClearWitness) {
+  for(bool lattice:{false,true}) {
+    SCOPED_TRACE(lattice);auto curve=line();auto body=bodyAt(curve);
+    scan_planner::SplineHeadingContract heading;heading.measured_heading_enabled=lattice;
+    scan_planner::CurveCheckPrefix facts;scan_planner::CurveCheckCompletion completion;
+    const scan_planner::PlannedCurveEntry future{curve.evaluateDeBoorT(0.),0.};
+    unsigned queries=0;
+    EXPECT_FALSE(scan_planner::wholeCurveCollisionFree(curve,.05,.55,
+      [&](const auto&,double){return ++queries==1?0:1;},body,"map",10.,.4,50000,0.,0.,heading,0.,
+      scan_planner::MeasuredConnectionPolicy::CandidateAdmission,.15,&completion,
+      std::numeric_limits<double>::infinity(),future,false,&facts));
+    EXPECT_EQ(completion,scan_planner::CurveCheckCompletion::Blocked);
+    EXPECT_EQ(queries,2U);EXPECT_FALSE(facts.actual_body_checked);EXPECT_FALSE(facts.actual_body_clear);
+  }
+}
+
 TEST(TrajectoryCollision, ActualRearConnectionChecksBothBranchesWithoutChangingCurveInternalHeadings) {
   auto curve=line();scan_planner::SplineHeadingContract h;
   h.measured_heading_enabled=true;h.align_then_forward=true;
@@ -529,4 +574,181 @@ TEST(NoMotionPreviewConnection, CrossingKeepsLocalArcAndCannotSelectDistantRetur
   scan_planner::UniformBspline curve(points,3,.2);const auto seed=previewSeed(curve);
   const auto p=scan_planner::projectCommittedNoMotionPreview(curve,curve.evaluateDeBoorT(.4),10.1,seed,.05);
   ASSERT_TRUE(p.connected());EXPECT_NEAR(p.curve_time,.4,1e-6);EXPECT_LT(p.arc_length,.2);
+}
+
+template<class Query> static bool checkPrefix(scan_planner::UniformBspline& curve,
+    const scan_planner::MeasuredBodyPose& body,bool measured_heading,Query query,
+    scan_planner::CurveCheckCompletion& completion,scan_planner::CurveCheckPrefix* prefix,
+    std::size_t budget=200000,double wall=0.,double measured_time=2.,double checked_from=1.4) {
+  scan_planner::SplineHeadingContract heading;heading.measured_heading_enabled=measured_heading;
+  return scan_planner::wholeCurveCollisionFree(curve,.05,.49,query,body,"map",10.,.4,
+    budget,wall,measured_time,heading,checked_from,
+    scan_planner::MeasuredConnectionPolicy::CommittedSweptConnection,.15,&completion,
+    std::numeric_limits<double>::infinity(),{},false,prefix);
+}
+
+TEST(TrajectoryCollisionPrefix, FutureCollisionRetainsOnlyFullySweptForwardPrefix) {
+  using namespace scan_planner;
+  for(bool measured_heading:{false,true}) {
+    auto curve=line();auto body=bodyAt(curve);body.position=curve.evaluateDeBoorT(2.);
+    CurveCheckCompletion completion;CurveCheckPrefix prefix;
+    // The complete trajectory remains rejected, including for candidate
+    // callers. The separate facts delimit a finite clear incumbent prefix.
+    EXPECT_FALSE(checkPrefix(curve,body,measured_heading,
+      [](const Eigen::Vector3d& p,double){return p.x()>.85?1:0;},completion,&prefix));
+    EXPECT_EQ(completion,CurveCheckCompletion::Blocked);
+    EXPECT_TRUE(prefix.entry_clear);EXPECT_TRUE(prefix.reverse_margin_clear);
+    EXPECT_DOUBLE_EQ(prefix.checked_from_time,1.4);EXPECT_DOUBLE_EQ(prefix.measured_curve_time,2.);
+    EXPECT_EQ(prefix.first_blocked_phase,CurveCheckPhase::ForwardCurve);
+    EXPECT_GT(prefix.last_fully_checked_time,2.);
+    EXPECT_LT(prefix.last_fully_checked_time,prefix.first_blocked_time);
+    EXPECT_LE(curve.evaluateDeBoorT(prefix.last_fully_checked_time).x(),.85);
+    EXPECT_GT(curve.evaluateDeBoorT(prefix.first_blocked_time).x(),.85);
+    EXPECT_LT(prefix.last_fully_checked_time,curve.getTimeSum());
+  }
+}
+
+TEST(TrajectoryCollisionPrefix, NearCollisionNeverCreditsTheFailedSegmentOrFullRemainder) {
+  using namespace scan_planner;
+  for(bool measured_heading:{false,true}) {
+    auto curve=line();auto body=bodyAt(curve);body.position=curve.evaluateDeBoorT(2.);
+    CurveCheckCompletion completion;CurveCheckPrefix prefix;
+    EXPECT_FALSE(checkPrefix(curve,body,measured_heading,
+      [](const Eigen::Vector3d& p,double){return p.x()>.501?1:0;},completion,&prefix));
+    EXPECT_EQ(completion,CurveCheckCompletion::Blocked);
+    EXPECT_TRUE(prefix.entry_clear);
+    EXPECT_LE(prefix.last_fully_checked_time,2.004);
+    EXPECT_LT(prefix.last_fully_checked_time,prefix.first_blocked_time);
+    EXPECT_LE(curve.evaluateDeBoorT(prefix.last_fully_checked_time).x(),.501);
+  }
+}
+
+TEST(TrajectoryCollisionPrefix, EntryAndReverseMarginFailuresNeverEstablishForwardPrefix) {
+  using namespace scan_planner;
+  for(bool measured_heading:{false,true})for(bool entry:{false,true}) {
+    auto curve=line();auto body=bodyAt(curve,entry?1.:0.);
+    body.position=curve.evaluateDeBoorT(2.);
+    CurveCheckCompletion completion;CurveCheckPrefix prefix;
+    EXPECT_FALSE(checkPrefix(curve,body,measured_heading,
+      [entry](const Eigen::Vector3d& p,double yaw) {
+        return (entry?(yaw>.2&&yaw<.8):(p.x()>.39&&p.x()<.41))?1:0;
+      },completion,&prefix));
+    EXPECT_EQ(completion,CurveCheckCompletion::Blocked);
+    EXPECT_EQ(prefix.entry_clear,!entry);EXPECT_FALSE(prefix.reverse_margin_clear);
+    EXPECT_EQ(prefix.first_blocked_phase,entry?CurveCheckPhase::Entry:CurveCheckPhase::ReverseMargin);
+    if(entry)EXPECT_TRUE(std::isnan(prefix.last_fully_checked_time));
+    else EXPECT_LT(prefix.last_fully_checked_time,prefix.measured_curve_time);
+  }
+}
+
+TEST(TrajectoryCollisionPrefix, UnknownAndOutsideAreNotAnOccupiedForwardBoundary) {
+  using namespace scan_planner;
+  for(bool measured_heading:{false,true})for(int state:{-1,2}) {
+    auto curve=line();auto body=bodyAt(curve);body.position=curve.evaluateDeBoorT(2.);
+    CurveCheckCompletion completion;CurveCheckPrefix prefix;
+    EXPECT_FALSE(checkPrefix(curve,body,measured_heading,
+      [state](const Eigen::Vector3d& p,double){return p.x()>.85?state:0;},completion,&prefix));
+    EXPECT_EQ(completion,CurveCheckCompletion::Uncertified);
+    EXPECT_EQ(prefix.first_blocked_phase,CurveCheckPhase::None);
+    EXPECT_TRUE(std::isnan(prefix.first_blocked_time));
+  }
+}
+
+TEST(TrajectoryCollisionPrefix, QueryAndWallBudgetsCannotCertifyAnOccupiedPrefix) {
+  using namespace scan_planner;
+  for(bool measured_heading:{false,true}) {
+    auto curve=line();auto body=bodyAt(curve);body.position=curve.evaluateDeBoorT(2.);
+    CurveCheckCompletion completion;CurveCheckPrefix prefix;std::size_t calls=0;
+    ASSERT_TRUE(checkPrefix(curve,body,measured_heading,
+      [&](const Eigen::Vector3d&,double){++calls;return 0;},completion,nullptr));
+    ASSERT_GT(calls,2U);
+    EXPECT_FALSE(checkPrefix(curve,body,measured_heading,
+      [](const Eigen::Vector3d&,double){return 0;},completion,&prefix,calls-1));
+    EXPECT_EQ(completion,CurveCheckCompletion::BudgetExhausted);
+    EXPECT_EQ(prefix.first_blocked_phase,CurveCheckPhase::None);
+    EXPECT_TRUE(std::isnan(prefix.first_blocked_time));
+    EXPECT_FALSE(checkPrefix(curve,body,measured_heading,
+      [](const Eigen::Vector3d& p,double) {
+        if(p.x()>.7)std::this_thread::sleep_for(std::chrono::milliseconds(3));return 0;
+      },completion,&prefix,200000,.002));
+    EXPECT_EQ(completion,CurveCheckCompletion::BudgetExhausted);
+    EXPECT_EQ(prefix.first_blocked_phase,CurveCheckPhase::None);
+    EXPECT_TRUE(std::isnan(prefix.first_blocked_time));
+  }
+}
+
+TEST(TrajectoryCollisionPrefix, OptionalFactsDoNotChangeAnyQueryOrderOrCollisionDecision) {
+  using namespace scan_planner;
+  for(bool measured_heading:{false,true})for(int state:{0,1,2,-1}) {
+    auto curve=line();auto body=bodyAt(curve,.1);body.position=curve.evaluateDeBoorT(2.);
+    std::vector<std::pair<Eigen::Vector3d,double>> without,with;
+    CurveCheckCompletion a,b;CurveCheckPrefix prefix;
+    const bool clear_a=checkPrefix(curve,body,measured_heading,
+      [&](const Eigen::Vector3d& p,double yaw){without.emplace_back(p,yaw);return p.x()>.85?state:0;},a,nullptr);
+    const bool clear_b=checkPrefix(curve,body,measured_heading,
+      [&](const Eigen::Vector3d& p,double yaw){with.emplace_back(p,yaw);return p.x()>.85?state:0;},b,&prefix);
+    EXPECT_EQ(clear_a,clear_b);EXPECT_EQ(a,b);ASSERT_EQ(without.size(),with.size());
+    for(std::size_t i=0;i<with.size();++i) {
+      EXPECT_EQ(without[i].first,with[i].first);EXPECT_DOUBLE_EQ(without[i].second,with[i].second);
+    }
+    if(clear_b) {
+      EXPECT_TRUE(prefix.entry_clear);EXPECT_TRUE(prefix.reverse_margin_clear);
+      EXPECT_DOUBLE_EQ(prefix.last_fully_checked_time,curve.getTimeSum());
+      EXPECT_EQ(prefix.first_blocked_phase,CurveCheckPhase::None);
+    }
+  }
+}
+
+TEST(TrajectoryCollisionPrefix, InvalidInputClearsFactsFromPreviousCheck) {
+  using namespace scan_planner;
+  auto curve=line();auto body=bodyAt(curve);body.position=curve.evaluateDeBoorT(2.);
+  CurveCheckCompletion completion;CurveCheckPrefix prefix;
+  ASSERT_TRUE(checkPrefix(curve,body,true,[](const Eigen::Vector3d&,double){return 0;},completion,&prefix));
+  body.source_stamp=9.;
+  EXPECT_FALSE(checkPrefix(curve,body,true,[](const Eigen::Vector3d&,double){return 1;},completion,&prefix));
+  EXPECT_EQ(completion,CurveCheckCompletion::InvalidInput);
+  EXPECT_FALSE(prefix.entry_clear);EXPECT_FALSE(prefix.reverse_margin_clear);
+  EXPECT_TRUE(std::isnan(prefix.last_fully_checked_time));
+  EXPECT_EQ(prefix.first_blocked_phase,CurveCheckPhase::None);
+}
+
+TEST(TrajectoryCollisionPrefix, NonLatticeMeasuredPositionRetainsCompleteReverseCoverage) {
+  using namespace scan_planner;
+  for(bool measured_heading:{false,true}) {
+    auto curve=line();auto body=bodyAt(curve);const double at=2.003;
+    body.position=curve.evaluateDeBoorT(at);CurveCheckCompletion completion;CurveCheckPrefix prefix;
+    EXPECT_FALSE(checkPrefix(curve,body,measured_heading,
+      [](const Eigen::Vector3d& p,double){return p.x()>.85?1:0;},completion,&prefix,200000,0.,at,1.407));
+    EXPECT_EQ(completion,CurveCheckCompletion::Blocked);
+    EXPECT_TRUE(prefix.entry_clear);EXPECT_TRUE(prefix.reverse_margin_clear);
+    EXPECT_DOUBLE_EQ(prefix.checked_from_time,1.407);
+    EXPECT_DOUBLE_EQ(prefix.measured_curve_time,at);
+    EXPECT_GT(prefix.last_fully_checked_time,at);
+    EXPECT_LT(prefix.last_fully_checked_time,prefix.first_blocked_time);
+  }
+}
+
+TEST(TrajectoryCollisionPrefix, LegacyInteriorYawFailureDoesNotCreditEarlierQueriedEndpoint) {
+  using namespace scan_planner;
+  auto curve=line();auto points=curve.getControlPoint();
+  for(int i=0;i<points.cols();++i)points(1,i)=.05*std::pow(points(0,i),2);
+  curve=UniformBspline(points,3,.2);auto body=bodyAt(curve);
+  CurveCheckCompletion completion;CurveCheckPrefix prefix;
+  bool witnessed_interior=false;double prior_x=-1.,safe_before_failure=0.;
+  // A large sweep radius forces interior heading samples. Legacy order asks
+  // the segment endpoint before those interior poses; it must NOT advance
+  // the safe boundary until the remaining interior queries have passed.
+  EXPECT_FALSE(wholeCurveCollisionFree(curve,.05,50.,
+    [&](const Eigen::Vector3d& p,double) {
+      const bool hit=p.x()>.1&&p.x()<prior_x-1e-10;prior_x=p.x();
+      if(hit){witnessed_interior=true;safe_before_failure=prefix.last_fully_checked_time;}
+      return hit?1:0;
+    },body,"map",10.,.4,200000,0.,0.,{},0.,
+    MeasuredConnectionPolicy::CandidateAdmission,.15,&completion,
+    std::numeric_limits<double>::infinity(),{},false,&prefix));
+  ASSERT_TRUE(witnessed_interior);EXPECT_EQ(completion,CurveCheckCompletion::Blocked);
+  EXPECT_TRUE(prefix.entry_clear);EXPECT_TRUE(prefix.reverse_margin_clear);
+  EXPECT_EQ(prefix.first_blocked_phase,CurveCheckPhase::ForwardCurve);
+  EXPECT_DOUBLE_EQ(prefix.last_fully_checked_time,safe_before_failure);
+  EXPECT_LT(prefix.last_fully_checked_time,prefix.first_blocked_time);
 }
